@@ -21,13 +21,14 @@
     "ltf_trigger": "5m MSS + Unmitigated Bearish FVG",
     "orderflow_confluence": "OI 0.07% | CVD $-54177 | FR 0.0046%",
     "btc_regime": "BEARISH_TREND",
-    "createdAt": "2026-12-15T18:56:58.402Z"
+    "createdAt": "2026-12-15T18:56:58.402Z",
+    "lastPrice": 1400.29
   },
   {
     "trade_id": "TRD-020109",
     "pair": "SOLUSDT",
     "direction": "SHORT",
-    "status": "PENDING",
+    "status": "ACTIVE",
     "entry": 55.83,
     "fvgTop": 55.84,
     "fvgBottom": 55.82,
@@ -45,6 +46,8 @@
     "ltf_trigger": "5m MSS + Unmitigated Bearish FVG",
     "orderflow_confluence": "OI -0.12% | CVD $-24513 | FR 0.0003%",
     "btc_regime": "BEARISH_TREND",
-    "createdAt": "2026-12-15T18:57:00.109Z"
+    "createdAt": "2026-12-15T18:57:00.109Z",
+    "lastPrice": 55.78,
+    "activatedAt": "2026-12-15T18:59:27.307Z"
   }
 ]
