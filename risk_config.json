@@ -1,6 +1,6 @@
 {
-  "balance": 1000,
-  "riskPercent": 1,
+  "balance": 100,
+  "riskPercent": 5,
   "autoscan": false,
   "newslock": false,
   "killSwitchDate": "",
