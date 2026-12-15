@@ -3,7 +3,7 @@
     "trade_id": "TRD-018400",
     "pair": "ETHUSDT",
     "direction": "SHORT",
-    "status": "PENDING",
+    "status": "ACTIVE",
     "entry": 1404.65,
     "fvgTop": 1404.69,
     "fvgBottom": 1404.61,
@@ -22,7 +22,8 @@
     "orderflow_confluence": "OI 0.07% | CVD $-54177 | FR 0.0046%",
     "btc_regime": "BEARISH_TREND",
     "createdAt": "2026-12-15T18:56:58.402Z",
-    "lastPrice": 1400.29
+    "lastPrice": 1403.31,
+    "activatedAt": "2026-12-15T19:00:57.968Z"
   },
   {
     "trade_id": "TRD-020109",
@@ -47,7 +48,7 @@
     "orderflow_confluence": "OI -0.12% | CVD $-24513 | FR 0.0003%",
     "btc_regime": "BEARISH_TREND",
     "createdAt": "2026-12-15T18:57:00.109Z",
-    "lastPrice": 55.78,
+    "lastPrice": 55.87,
     "activatedAt": "2026-12-15T18:59:27.307Z"
   }
 ]
