@@ -1,0 +1,8 @@
+{
+  "balance": 1000,
+  "riskPercent": 1,
+  "autoscan": false,
+  "newslock": false,
+  "killSwitchDate": "",
+  "ownerJid": ""
+}

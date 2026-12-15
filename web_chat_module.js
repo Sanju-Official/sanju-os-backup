@@ -1,12 +1,16 @@
 import http from 'node:http';
+import fs from 'node:fs';
 import { getSanjuVersionNum, applyAutoBranding } from './sanju_branding.js';
 import { askAI, getAIState, setAIProvider, saveApiKeys } from './ai_engine.js';
 import { deepSolve, learnExperience, getExperienceSummary } from './problem_solver_brain.js';
 import { lookupCallerId, saveCallerContact, saveTruecallerToken } from './truecaller_engine.js';
+import { searchYouTubeDetails, downloadSocialVideo, downloadSongAudio, cleanupMediaFile } from './video_engine.js';
+import { syncToGitHub } from './github_sync.js';
 import {
   getBusinessStats,
   addCatalogItem,
   loadCatalog,
+  loadOrders,
   getShopText,
   handleNvqCommand
 } from './modules_extra.js';
@@ -57,58 +61,83 @@ function buildDashboardHtml() {
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0" />
-<title>SANJU OS v${ver} Dashboard</title>
+<title>SANJU OS v${ver} Control Center</title>
 <style>
   :root {
-    --bg: #0b0f17; --card: #131a26; --border: #222d40;
+    --bg: #080c14; --card: #111824; --sub: #0c121c; --border: #1e2a3d;
     --accent: #00e5ff; --accent2: #7c4dff; --ok: #00e676; --text: #e6edf7; --muted: #8b9bb4;
   }
   * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
-  body { margin: 0; background: var(--bg); color: var(--text); padding: 12px; }
-  .wrap { max-width: 960px; margin: 0 auto; display: grid; gap: 12px; }
+  body { margin: 0; background: var(--bg); color: var(--text); padding: 10px 10px 30px; }
+  .wrap { max-width: 920px; margin: 0 auto; display: grid; gap: 10px; }
   .header {
-    background: linear-gradient(135deg, #101829, #172238);
-    border: 1px solid var(--border); border-radius: 14px; padding: 14px 16px;
-    display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px;
+    background: linear-gradient(135deg, #0f1726, #182338);
+    border: 1px solid var(--border); border-radius: 14px; padding: 12px 14px;
+    display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px;
   }
-  .brand { font-weight: 800; font-size: 1.05rem; letter-spacing: 0.4px; color: var(--accent); }
-  .badge { background: rgba(0,230,118,0.14); color: var(--ok); padding: 4px 10px; border-radius: 999px; font-size: 0.78rem; font-weight: 700; }
-  .card { background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 14px; }
-  .card h3 { margin: 0 0 10px; font-size: 0.98rem; color: var(--accent); display: flex; justify-content: space-between; align-items: center; }
+  .brand { font-weight: 800; font-size: 1rem; color: var(--accent); letter-spacing: 0.3px; }
+  .badge { background: rgba(0,230,118,0.14); color: var(--ok); padding: 4px 10px; border-radius: 999px; font-size: 0.74rem; font-weight: 700; }
   .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
-  .stat { background: #0f1520; border: 1px solid var(--border); border-radius: 10px; padding: 10px; text-align: center; }
-  .stat .num { font-size: 1.2rem; font-weight: 800; color: #fff; }
-  .stat .lbl { font-size: 0.72rem; color: var(--muted); margin-top: 3px; }
+  .stat { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 10px; text-align: center; }
+  .stat .num { font-size: 1.15rem; font-weight: 800; color: #fff; }
+  .stat .lbl { font-size: 0.7rem; color: var(--muted); margin-top: 2px; }
+  .tabs {
+    display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px;
+    background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 5px;
+  }
+  .tab-btn {
+    background: transparent; color: var(--muted); border: none; padding: 9px 4px;
+    border-radius: 8px; font-weight: 700; font-size: 0.78rem; cursor: pointer; text-align: center;
+  }
+  .tab-btn.active { background: #1c283d; color: var(--accent); border: 1px solid #2b3c58; }
+  .pane { display: none; gap: 10px; }
+  .pane.active { display: grid; }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 13px; }
+  .card h3 { margin: 0 0 10px; font-size: 0.94rem; color: var(--accent); display: flex; justify-content: space-between; align-items: center; gap: 8px; }
   .chat-box {
-    height: 330px; overflow-y: auto; background: #0b1019; border: 1px solid var(--border);
+    height: 320px; overflow-y: auto; background: var(--sub); border: 1px solid var(--border);
     border-radius: 10px; padding: 10px; display: flex; flex-direction: column; gap: 8px;
   }
-  .msg { max-width: 88%; padding: 9px 12px; border-radius: 12px; font-size: 0.88rem; line-height: 1.45; white-space: pre-wrap; word-break: break-word; }
+  .msg { max-width: 88%; padding: 9px 12px; border-radius: 12px; font-size: 0.86rem; line-height: 1.45; white-space: pre-wrap; word-break: break-word; }
   .msg.user { align-self: flex-end; background: #1d3557; color: #fff; }
-  .msg.bot { align-self: flex-start; background: #162032; border: 1px solid var(--border); }
+  .msg.bot { align-self: flex-start; background: #151f30; border: 1px solid var(--border); }
   .msg img { max-width: 180px; border-radius: 8px; display: block; margin-bottom: 6px; }
   .chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
   .chip {
-    background: #1a2436; border: 1px solid var(--border); color: var(--text);
-    padding: 5px 10px; border-radius: 999px; font-size: 0.75rem; cursor: pointer;
+    background: #172133; border: 1px solid var(--border); color: var(--text);
+    padding: 5px 10px; border-radius: 999px; font-size: 0.74rem; cursor: pointer;
   }
   .chip.active { background: var(--accent2); border-color: var(--accent2); color: #fff; font-weight: 700; }
-  .input-row { display: flex; gap: 6px; align-items: center; margin-top: 6px; }
+  .row { display: flex; gap: 6px; align-items: center; }
   input[type="text"], input[type="number"], input[type="password"], select {
-    width: 100%; background: #0b1019; border: 1px solid var(--border); color: var(--text);
-    padding: 9px 11px; border-radius: 9px; font-size: 0.88rem; outline: none;
+    width: 100%; background: var(--sub); border: 1px solid var(--border); color: var(--text);
+    padding: 9px 11px; border-radius: 9px; font-size: 0.86rem; outline: none;
   }
   button {
     background: var(--accent); color: #051018; border: none; padding: 9px 13px;
-    border-radius: 9px; font-weight: 700; cursor: pointer; font-size: 0.85rem; white-space: nowrap;
+    border-radius: 9px; font-weight: 700; cursor: pointer; font-size: 0.82rem; white-space: nowrap;
   }
-  button.sec { background: #1e293b; color: var(--text); border: 1px solid var(--border); }
-  .grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; }
-  .toggle-row { display: flex; justify-content: space-between; align-items: center; padding: 8px 0; border-bottom: 1px solid #1b2434; font-size: 0.86rem; }
+  button.sec { background: #1a2436; color: var(--text); border: 1px solid var(--border); }
+  button.purple { background: var(--accent2); color: #fff; }
+  .grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 10px; }
+  .toggle-row { display: flex; justify-content: space-between; align-items: center; padding: 8px 0; border-bottom: 1px solid #1a2333; font-size: 0.85rem; }
   .toggle-row:last-child { border-bottom: none; }
-  .preview-bar { display: none; align-items: center; gap: 8px; margin-top: 6px; font-size: 0.78rem; color: var(--accent); }
-  .preview-bar img { height: 42px; border-radius: 6px; border: 1px solid var(--border); }
-  .modal { display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.75); align-items: center; justify-content: center; padding: 16px; z-index: 50; }
+  .preview-bar { display: none; align-items: center; gap: 8px; margin-top: 6px; font-size: 0.76rem; color: var(--accent); }
+  .preview-bar img { height: 40px; border-radius: 6px; border: 1px solid var(--border); }
+  .media-list { display: grid; gap: 10px; margin-top: 10px; }
+  .media-item {
+    display: flex; flex-wrap: wrap; gap: 10px; background: var(--sub); border: 1px solid var(--border);
+    border-radius: 12px; padding: 10px; align-items: center;
+  }
+  .media-item img { width: 112px; height: 68px; object-fit: cover; border-radius: 8px; flex-shrink: 0; }
+  .media-meta { flex: 1; min-width: 190px; }
+  .media-title { font-weight: 700; font-size: 0.86rem; line-height: 1.3; margin-bottom: 4px; }
+  .media-sub { font-size: 0.74rem; color: var(--muted); margin-bottom: 8px; }
+  .media-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+  .media-actions button { padding: 6px 10px; font-size: 0.75rem; }
+  .list-box { max-height: 210px; overflow-y: auto; display: grid; gap: 6px; }
+  .list-row { background: var(--sub); border: 1px solid var(--border); border-radius: 9px; padding: 8px 10px; font-size: 0.82rem; }
+  .modal { display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.78); align-items: center; justify-content: center; padding: 16px; z-index: 50; }
   .modal-inner { background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 16px; width: 100%; max-width: 400px; display: grid; gap: 10px; }
 </style>
 </head>
@@ -117,81 +146,157 @@ function buildDashboardHtml() {
   <div class="header">
     <div>
       <div class="brand" id="osHeader">⚡ SANJU OS v${ver} FINAL • ONLINE</div>
-      <div style="font-size:0.75rem;color:var(--muted);margin-top:2px;">Termux Personal &amp; Business AI • Sinhala + English</div>
+      <div style="font-size:0.73rem;color:var(--muted);margin-top:2px;">Termux AI Control Center • Sinhala &amp; English</div>
     </div>
-    <div style="display:flex;gap:8px;align-items:center;">
+    <div class="row">
       <span class="badge" id="aiModelBadge">AI: AUTO</span>
-      <button class="sec" onclick="openKeysModal()">🔑 API Keys</button>
+      <button class="sec" onclick="openKeysModal()">🔑 Keys</button>
     </div>
   </div>
 
   <div class="stats">
-    <div class="stat"><div class="num" id="statCatalog">0</div><div class="lbl">Store Catalog Items</div></div>
-    <div class="stat"><div class="num" id="statOrders">Rs. 0</div><div class="lbl">Customer Orders (Rs.)</div></div>
-    <div class="stat"><div class="num" id="statNvq">0</div><div class="lbl">NVQ Mastery Steps</div></div>
+    <div class="stat"><div class="num" id="statCatalog">0</div><div class="lbl">Store Items</div></div>
+    <div class="stat"><div class="num" id="statOrders">Rs. 0</div><div class="lbl">Orders Total</div></div>
+    <div class="stat"><div class="num" id="statNvq">0</div><div class="lbl">NVQ Mastery</div></div>
   </div>
 
-  <div class="card">
-    <h3>
-      <span>💬 Multimodal Vision Live Chat</span>
-      <button class="chip" id="deepBtn" onclick="toggleDeep()">🧠 15-Point Deep: OFF</button>
-    </h3>
-    <div class="chat-box" id="chatBox">
-      <div class="msg bot">ආයුබෝවන්! මම SANJU v${ver}. ප්‍රශ්නයක් අසන්න, 📷 රූපයක් (Photo/Screenshot) යොමු කරන්න, නැතිනම් .solve / .tc / .experience භාවිතා කරන්න.</div>
-    </div>
-    <div class="chips">
-      <button class="chip" onclick="quickCmd('.solve ')">🧠 .solve</button>
-      <button class="chip" onclick="quickCmd('.experience')">📚 .experience</button>
-      <button class="chip" onclick="quickCmd('.nvq lesson')">🎓 .nvq lesson</button>
-      <button class="chip" onclick="quickCmd('.shop')">🛒 .shop</button>
-      <button class="chip" onclick="quickCmd('.tc ')">📞 .tc</button>
-    </div>
-    <div class="preview-bar" id="previewBar">
-      <img id="previewImg" alt="preview" />
-      <span id="previewText">Image ready (compressed)</span>
-      <button class="sec" style="padding:3px 8px;font-size:0.72rem;" onclick="clearImage()">✕</button>
-    </div>
-    <div class="input-row">
-      <input type="file" id="imgInput" accept="image/*" style="display:none;" onchange="handleFile(this.files[0])" />
-      <button class="sec" title="Attach Photo / Camera" onclick="document.getElementById('imgInput').click()">📷</button>
-      <input type="text" id="chatInput" placeholder="පණිවිඩය හෝ command එක ටයිප් කරන්න (Paste image supported)..." onkeydown="if(event.key==='Enter')sendChat()" />
-      <button onclick="sendChat()" id="sendBtn">Send</button>
-    </div>
+  <div class="tabs">
+    <button class="tab-btn active" onclick="switchTab('chat', this)">💬 AI Chat</button>
+    <button class="tab-btn" onclick="switchTab('media', this)">🎬 Media</button>
+    <button class="tab-btn" onclick="switchTab('tools', this)">📞 ID &amp; NVQ</button>
+    <button class="tab-btn" onclick="switchTab('biz', this)">🛒 Store &amp; ⚙️</button>
   </div>
 
-  <div class="grid2">
+  <div class="pane active" id="pane-chat">
     <div class="card">
-      <h3>⚙️ AI &amp; Automation Controls</h3>
-      <div class="toggle-row">
-        <span>Active AI Brain</span>
-        <select id="aiSelect" style="width:auto;" onchange="setToggle('aiProvider', this.value)">
-          <option value="AUTO">AUTO (Gemini → Groq)</option>
-          <option value="GEMINI">Gemini Only</option>
-          <option value="GROQ">Groq Only</option>
+      <h3>
+        <span>💬 Multimodal Vision Live Chat</span>
+        <div class="row">
+          <button class="chip" id="deepBtn" onclick="toggleDeep()">🧠 15-Point: OFF</button>
+          <button class="chip" onclick="clearChat()">🗑️ Clear</button>
+        </div>
+      </h3>
+      <div class="chat-box" id="chatBox">
+        <div class="msg bot">ආයුබෝවන්! මම SANJU v${ver}. ප්‍රශ්නයක් අසන්න, 📷 රූපයක් යොමු කරන්න, නැතිනම් පහත Quick Chips භාවිතා කරන්න.</div>
+      </div>
+      <div class="chips">
+        <button class="chip" onclick="quickCmd('.solve ')">🧠 .solve</button>
+        <button class="chip" onclick="quickCmd('.experience')">📚 .experience</button>
+        <button class="chip" onclick="quickCmd('.nvq lesson')">🎓 .nvq lesson</button>
+        <button class="chip" onclick="quickCmd('.shop')">🛒 .shop</button>
+        <button class="chip" onclick="quickCmd('.tc ')">📞 .tc</button>
+      </div>
+      <div class="preview-bar" id="previewBar">
+        <img id="previewImg" alt="preview" />
+        <span id="previewText">Image ready</span>
+        <button class="sec" style="padding:3px 8px;font-size:0.72rem;" onclick="clearImage()">✕</button>
+      </div>
+      <div class="row" style="margin-top:6px;">
+        <input type="file" id="imgInput" accept="image/*" style="display:none;" onchange="handleFile(this.files[0])" />
+        <button class="sec" onclick="document.getElementById('imgInput').click()">📷</button>
+        <input type="text" id="chatInput" placeholder="පණිවිඩය හෝ command එක ටයිප් කරන්න..." onkeydown="if(event.key==='Enter')sendChat()" />
+        <button onclick="sendChat()" id="sendBtn">Send</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="pane" id="pane-media">
+    <div class="card">
+      <h3><span>🎬 Media Studio (YouTube / FB / TikTok / IG)</span></h3>
+      <div class="row" style="margin-bottom:8px;">
+        <input type="text" id="mediaQuery" placeholder="ගීතයේ/වීඩියෝවේ නම හෝ Link එක paste කරන්න..." onkeydown="if(event.key==='Enter')searchMedia()" />
+        <button onclick="searchMedia()" id="mediaSearchBtn">🔍 Search</button>
+      </div>
+      <div class="row" style="font-size:0.8rem;color:var(--muted);">
+        <span>Default Quality:</span>
+        <select id="mediaQuality" style="width:auto;padding:5px 8px;font-size:0.78rem;">
+          <option value="hd">🎬 HD MP4 (Best)</option>
+          <option value="720">📺 720p MP4</option>
+          <option value="480">📱 480p Data-Saver</option>
         </select>
       </div>
-      <div class="toggle-row">
-        <span>Public Auto-Reply (Store)</span>
-        <button class="sec" id="btnPublic" onclick="flipToggle('publicAutoReply')">OFF</button>
+      <div class="media-list" id="mediaResults">
+        <div style="font-size:0.82rem;color:var(--muted);">ගීතයක් හෝ වීඩියෝවක් search කර details සහ download options බලන්න.</div>
       </div>
-      <div class="toggle-row">
-        <span>Sinhala Voice All (PTT)</span>
-        <button class="sec" id="btnVoice" onclick="flipToggle('sinhalaVoiceAll')">OFF</button>
+    </div>
+  </div>
+
+  <div class="pane" id="pane-tools">
+    <div class="grid2">
+      <div class="card">
+        <h3><span>📞 Zero-OTP Caller ID Lookup</span></h3>
+        <div class="row" style="margin-bottom:8px;">
+          <input type="text" id="tcInput" placeholder="0771234567 හෝ +94..." onkeydown="if(event.key==='Enter')runTc()" />
+          <button onclick="runTc()">🔍 Check</button>
+        </div>
+        <div id="tcResult" class="list-box" style="white-space:pre-wrap;font-size:0.82rem;color:#cbd5e1;">අංකය ඇතුළත් කර Check ඔබන්න.</div>
       </div>
-      <div class="toggle-row">
-        <span>SMS / Call Forwarder</span>
-        <button class="sec" id="btnSms" onclick="flipToggle('smsCallForwarder')">OFF</button>
+
+      <div class="card">
+        <h3><span>🎓 Automotive / EV NVQ Tutor</span></h3>
+        <div class="chips" style="margin-top:0;">
+          <button class="chip active" onclick="runNvq('lesson')">📘 Next Lesson</button>
+          <button class="chip" onclick="runNvq('quiz')">📝 Start 10-Q Quiz</button>
+          <button class="chip" onclick="runNvq('ans A')">A</button>
+          <button class="chip" onclick="runNvq('ans B')">B</button>
+          <button class="chip" onclick="runNvq('ans C')">C</button>
+          <button class="chip" onclick="runNvq('ans D')">D</button>
+        </div>
+        <div id="nvqResult" class="list-box" style="white-space:pre-wrap;font-size:0.82rem;color:#cbd5e1;">පාඩමක් හෝ Quiz එකක් තෝරන්න.</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="pane" id="pane-biz">
+    <div class="grid2">
+      <div class="card">
+        <h3>
+          <span>⚙️ AI &amp; System Controls</span>
+          <button class="sec" style="padding:4px 9px;font-size:0.75rem;" onclick="syncBackup()">☁️ GitHub Backup</button>
+        </h3>
+        <div class="toggle-row">
+          <span>Active AI Brain</span>
+          <select id="aiSelect" style="width:auto;" onchange="setToggle('aiProvider', this.value)">
+            <option value="AUTO">AUTO (Gemini → Groq)</option>
+            <option value="GEMINI">Gemini Only</option>
+            <option value="GROQ">Groq Only</option>
+          </select>
+        </div>
+        <div class="toggle-row">
+          <span>Public Auto-Reply (Store)</span>
+          <button class="sec" id="btnPublic" onclick="flipToggle('publicAutoReply')">OFF</button>
+        </div>
+        <div class="toggle-row">
+          <span>Sinhala Voice All (PTT)</span>
+          <button class="sec" id="btnVoice" onclick="flipToggle('sinhalaVoiceAll')">OFF</button>
+        </div>
+        <div class="toggle-row">
+          <span>SMS / Call Forwarder</span>
+          <button class="sec" id="btnSms" onclick="flipToggle('smsCallForwarder')">OFF</button>
+        </div>
+        <div id="syncStatus" style="font-size:0.76rem;color:var(--ok);margin-top:6px;"></div>
+      </div>
+
+      <div class="card">
+        <h3><span>➕ Add Store Item</span></h3>
+        <div style="display:grid;gap:8px;">
+          <input type="text" id="itemName" placeholder="Item Name (උදා: Hybrid Battery Fan)" />
+          <input type="number" id="itemPrice" placeholder="Price in Rs. (උදා: 12500)" />
+          <input type="text" id="itemSpecs" placeholder="Short Specs (උදා: Original OEM)" />
+          <button onclick="addItem()">➕ Add to Catalog</button>
+          <div id="catalogStatus" style="font-size:0.76rem;color:var(--ok);"></div>
+        </div>
       </div>
     </div>
 
-    <div class="card">
-      <h3>🛒 Add Store Item (Catalog)</h3>
-      <div style="display:grid;gap:8px;">
-        <input type="text" id="itemName" placeholder="Item Name (උදා: Hybrid Battery Fan)" />
-        <input type="number" id="itemPrice" placeholder="Price in Rs. (උදා: 12500)" />
-        <input type="text" id="itemSpecs" placeholder="Short Specs (උදා: Original OEM, 6 Months Warranty)" />
-        <button onclick="addItem()">➕ Add to Store Catalog</button>
-        <div id="catalogStatus" style="font-size:0.78rem;color:var(--ok);"></div>
+    <div class="grid2">
+      <div class="card">
+        <h3><span>🛒 Store Catalog</span></h3>
+        <div class="list-box" id="catalogList"></div>
+      </div>
+      <div class="card">
+        <h3><span>📦 Customer Orders</span></h3>
+        <div class="list-box" id="ordersList"></div>
       </div>
     </div>
   </div>
@@ -200,9 +305,9 @@ function buildDashboardHtml() {
 <div class="modal" id="keysModal">
   <div class="modal-inner">
     <h3 style="margin:0;color:var(--accent);">🔑 Configure AI API Keys</h3>
-    <input type="password" id="geminiKeyInput" placeholder="GEMINI_API_KEY (Google AI Studio)" />
-    <input type="password" id="groqKeyInput" placeholder="GROQ_API_KEY (Groq Console)" />
-    <div style="display:flex;gap:8px;justify-content:flex-end;">
+    <input type="password" id="geminiKeyInput" placeholder="GEMINI_API_KEY" />
+    <input type="password" id="groqKeyInput" placeholder="GROQ_API_KEY" />
+    <div class="row" style="justify-content:flex-end;">
       <button class="sec" onclick="closeKeysModal()">Cancel</button>
       <button onclick="saveKeys()">Save Keys</button>
     </div>
@@ -214,10 +319,102 @@ let deepMode = false;
 let attachedBase64 = '';
 let currentToggles = { publicAutoReply: false, sinhalaVoiceAll: false, smsCallForwarder: false };
 
+function switchTab(id, btn) {
+  document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+  document.querySelectorAll('.pane').forEach(p => p.classList.remove('active'));
+  btn.classList.add('active');
+  document.getElementById('pane-' + id).classList.add('active');
+}
+
+function clearChat() {
+  document.getElementById('chatBox').innerHTML = '<div class="msg bot">Chat cleared. නව ප්‍රශ්නයක් අසන්න.</div>';
+}
+
+async function searchMedia() {
+  const q = document.getElementById('mediaQuery').value.trim();
+  if (!q) return;
+  const btn = document.getElementById('mediaSearchBtn');
+  const box = document.getElementById('mediaResults');
+  btn.disabled = true; btn.textContent = '...';
+  box.innerHTML = '<div style="font-size:0.82rem;color:var(--muted);">🔎 තොරතුරු සොයමින් පවතී...</div>';
+  try {
+    const res = await fetch('/api/media-info', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ query: q })
+    });
+    const data = await res.json();
+    if (!data.items || !data.items.length) {
+      box.innerHTML = '<div style="font-size:0.82rem;color:#ff6b6b;">ප්‍රතිඵල හමු නොවීය.</div>';
+      return;
+    }
+    box.innerHTML = data.items.map(it => {
+      const safeUrl = encodeURIComponent(it.url);
+      return '<div class="media-item">' +
+        (it.thumbnail ? '<img src="' + it.thumbnail + '" alt="thumb"/>' : '') +
+        '<div class="media-meta">' +
+          '<div class="media-title">' + it.title + '</div>' +
+          '<div class="media-sub">📺 ' + it.channel + ' • ⏱️ ' + it.duration + ' • 👁️ ' + it.views + '</div>' +
+          '<div class="media-actions">' +
+            '<button onclick="dlMedia(\\'' + safeUrl + '\\', \\'video\\')">🎬 MP4 Video</button>' +
+            '<button class="purple" onclick="dlMedia(\\'' + safeUrl + '\\', \\'480\\')">📱 480p Fast</button>' +
+            '<button class="sec" onclick="dlMedia(\\'' + safeUrl + '\\', \\'audio\\')">🎵 MP3 Audio</button>' +
+          '</div>' +
+        '</div>' +
+      '</div>';
+    }).join('');
+  } catch (e) {
+    box.innerHTML = '<div style="font-size:0.82rem;color:#ff6b6b;">⚠️ ' + e.message + '</div>';
+  } finally {
+    btn.disabled = false; btn.textContent = '🔍 Search';
+  }
+}
+
+function dlMedia(encodedUrl, mode) {
+  const q = mode === '480' ? '480' : document.getElementById('mediaQuality').value;
+  const type = mode === 'audio' ? 'audio' : 'video';
+  window.location.href = '/api/media-download?url=' + encodedUrl + '&type=' + type + '&quality=' + encodeURIComponent(q);
+}
+
+async function runTc() {
+  const num = document.getElementById('tcInput').value.trim();
+  if (!num) return;
+  const box = document.getElementById('tcResult');
+  box.textContent = '🔍 පරීක්ෂා කරමින් පවතී...';
+  const res = await fetch('/api/webchat', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ message: '.tc ' + num })
+  });
+  const data = await res.json();
+  box.textContent = data.reply || data.error || 'No result';
+}
+
+async function runNvq(cmd) {
+  const box = document.getElementById('nvqResult');
+  box.textContent = '⏳ පූරණය වෙමින් පවතී...';
+  const res = await fetch('/api/webchat', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ message: '.nvq ' + cmd })
+  });
+  const data = await res.json();
+  box.textContent = data.reply || data.error || 'No result';
+  refreshStats();
+}
+
+async function syncBackup() {
+  const el = document.getElementById('syncStatus');
+  el.textContent = '☁️ Syncing to GitHub...';
+  const res = await fetch('/api/backup', { method: 'POST' });
+  const data = await res.json();
+  el.textContent = data.ok ? '✅ GitHub Backup Synced!' : '⚠️ ' + (data.error || 'Failed');
+}
+
 function toggleDeep() {
   deepMode = !deepMode;
   const btn = document.getElementById('deepBtn');
-  btn.textContent = '🧠 15-Point Deep: ' + (deepMode ? 'ON' : 'OFF');
+  btn.textContent = '🧠 15-Point: ' + (deepMode ? 'ON' : 'OFF');
   btn.classList.toggle('active', deepMode);
 }
 
@@ -347,6 +544,16 @@ function syncUiState(data) {
   if (data.version) {
     document.getElementById('osHeader').textContent = '⚡ SANJU OS v' + data.version + ' FINAL • ONLINE';
   }
+  if (Array.isArray(data.catalog)) {
+    document.getElementById('catalogList').innerHTML = data.catalog.length
+      ? data.catalog.map(c => '<div class="list-row"><b>' + c.name + '</b> — Rs. ' + Number(c.priceRs).toLocaleString() + '<br><span style="color:var(--muted);font-size:0.75rem;">' + (c.specs || '') + '</span></div>').join('')
+      : '<div style="color:var(--muted);font-size:0.8rem;">No items yet.</div>';
+  }
+  if (Array.isArray(data.orders)) {
+    document.getElementById('ordersList').innerHTML = data.orders.length
+      ? data.orders.slice(0, 20).map(o => '<div class="list-row"><b>' + o.itemName + '</b> x' + o.qty + ' — Rs. ' + Number(o.totalRs).toLocaleString() + '<br><span style="color:var(--muted);font-size:0.74rem;">' + o.customer + ' • ' + o.status + '</span></div>').join('')
+      : '<div style="color:var(--muted);font-size:0.8rem;">No orders yet.</div>';
+  }
 }
 
 async function refreshStats() {
@@ -414,8 +621,41 @@ export function startWebDashboard(sockRef = { current: null }, port = 8080) {
           aiState: getAIState(),
           toggles: runtimeToggles,
           stats: getBusinessStats(),
-          catalog: loadCatalog()
+          catalog: loadCatalog(),
+          orders: loadOrders()
         });
+        return;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/backup') {
+        const out = await syncToGitHub('Manual Dashboard Sync');
+        sendJson(res, 200, { ok: out.ok !== false, ...out });
+        return;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/media-info') {
+        const body = await readJsonBody(req);
+        const items = await searchYouTubeDetails(String(body.query || '').trim(), 4);
+        sendJson(res, 200, { ok: true, items });
+        return;
+      }
+
+      if (req.method === 'GET' && url.pathname === '/api/media-download') {
+        const targetUrl = url.searchParams.get('url') || '';
+        const type = url.searchParams.get('type') || 'video';
+        const quality = url.searchParams.get('quality') || 'hd';
+        const result = type === 'audio' ? await downloadSongAudio(targetUrl) : await downloadSocialVideo(targetUrl, quality);
+        const ext = type === 'audio' ? 'mp3' : 'mp4';
+        const mime = type === 'audio' ? 'audio/mpeg' : 'video/mp4';
+        const stat = fs.statSync(result.filePath);
+        res.writeHead(200, {
+          'Content-Type': mime,
+          'Content-Length': stat.size,
+          'Content-Disposition': `attachment; filename="sanju_media_${Date.now()}.${ext}"`
+        });
+        const stream = fs.createReadStream(result.filePath);
+        stream.on('close', () => cleanupMediaFile(result.filePath));
+        stream.pipe(res);
         return;
       }
 

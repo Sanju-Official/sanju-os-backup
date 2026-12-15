@@ -14,6 +14,45 @@ export function detectSocialUrl(text = '') {
   return m ? m[1] : null;
 }
 
+function formatDuration(sec) {
+  const s = Math.floor(Number(sec) || 0);
+  if (!s) return 'Live / Unknown';
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  return `${m}:${String(rem).padStart(2, '0')}`;
+}
+
+export async function searchYouTubeDetails(query, count = 4) {
+  const target = /^https?:\/\//i.test(query) ? query : `ytsearch${count}:${query}`;
+  const { stdout } = await execFileAsync(
+    'yt-dlp',
+    ['--dump-single-json', '--flat-playlist', '--no-warnings', target],
+    { timeout: 25000 }
+  );
+  const data = JSON.parse(stdout || '{}');
+  const rawEntries = Array.isArray(data.entries) && data.entries.length ? data.entries : [data];
+  return rawEntries
+    .filter(e => e && (e.id || e.webpage_url || e.url))
+    .slice(0, count)
+    .map(e => {
+      const id = e.id || '';
+      const url = e.webpage_url || (id ? `https://www.youtube.com/watch?v=${id}` : e.url);
+      const thumb =
+        e.thumbnail ||
+        (Array.isArray(e.thumbnails) && e.thumbnails.length ? e.thumbnails[e.thumbnails.length - 1].url : '') ||
+        (id ? `https://i.ytimg.com/vi/${id}/hqdefault.jpg` : '');
+      return {
+        id,
+        title: e.title || query,
+        channel: e.channel || e.uploader || 'YouTube',
+        duration: e.duration_string || formatDuration(e.duration),
+        views: e.view_count ? Number(e.view_count).toLocaleString() : 'N/A',
+        url,
+        thumbnail: thumb
+      };
+    });
+}
+
 async function fetchTimeout(url, options = {}, ms = 18000) {
   const controller = new AbortController();
   const t = setTimeout(() => controller.abort(), ms);
@@ -26,7 +65,7 @@ async function fetchTimeout(url, options = {}, ms = 18000) {
 
 export async function unwrapShareUrl(rawUrl) {
   let target = String(rawUrl || '').trim();
-  if (!target) return target;
+  if (!target || !/^https?:\/\//i.test(target)) return target;
 
   try {
     const u = new URL(target);
@@ -178,14 +217,21 @@ async function engineCloudApis(url, outPath) {
   return await Promise.any(tasks);
 }
 
-async function engineYtDlp(url, outPath) {
+async function engineYtDlp(target, outPath, quality = 'hd') {
+  const fmt =
+    quality === '480'
+      ? 'bv*[height<=480][ext=mp4]+ba[ext=m4a]/b[height<=480][ext=mp4]/b[height<=480]/b'
+      : quality === '720'
+      ? 'bv*[height<=720][ext=mp4]+ba[ext=m4a]/b[height<=720][ext=mp4]/b[height<=720]/b'
+      : 'bv*[vcodec^=avc1][ext=mp4]+ba[ext=m4a]/b[ext=mp4]/bv*+ba/b';
+
   const args = [
     '--no-playlist',
     '--max-filesize', '55M',
-    '-f', 'bv*[vcodec^=avc1][ext=mp4]+ba[ext=m4a]/b[ext=mp4]/bv*+ba/b',
+    '-f', fmt,
     '--merge-output-format', 'mp4',
     '-o', outPath,
-    url
+    target
   ];
   await execFileAsync('yt-dlp', args, { timeout: 90000 });
   if (!fs.existsSync(outPath)) throw new Error('yt-dlp output missing');
@@ -219,9 +265,26 @@ export async function normalizeForWhatsApp(inputPath) {
   return normalizedPath;
 }
 
-export async function downloadSocialVideo(rawUrl) {
-  const resolvedUrl = await unwrapShareUrl(rawUrl);
+export async function downloadSocialVideo(rawInput, quality = 'hd') {
+  const input = String(rawInput || '').trim();
+  const isUrl = /^https?:\/\//i.test(input);
   const stamp = `${Date.now()}_${Math.floor(Math.random() * 9999)}`;
+
+  if (!isUrl) {
+    const rawOut = path.join(TMP_DIR, `vid_search_${stamp}.mp4`);
+    await engineYtDlp(`ytsearch1:${input}`, rawOut, quality);
+    const finalPath = await normalizeForWhatsApp(rawOut);
+    return { filePath: finalPath, type: 'video', resolvedUrl: input };
+  }
+
+  const resolvedUrl = await unwrapShareUrl(input);
+  if (quality === '480' || quality === '720') {
+    const rawOut = path.join(TMP_DIR, `vid_q_${stamp}.mp4`);
+    await engineYtDlp(resolvedUrl, rawOut, quality);
+    const finalPath = await normalizeForWhatsApp(rawOut);
+    return { filePath: finalPath, type: 'video', resolvedUrl };
+  }
+
   const rawOut1 = path.join(TMP_DIR, `vid1_${stamp}.mp4`);
   const rawOut2 = path.join(TMP_DIR, `vid2_${stamp}.mp4`);
   const rawOut3 = path.join(TMP_DIR, `vid3_${stamp}.mp4`);
@@ -231,8 +294,11 @@ export async function downloadSocialVideo(rawUrl) {
     winnerPath = await Promise.any([
       engineDirectStream(resolvedUrl, rawOut1),
       engineCloudApis(resolvedUrl, rawOut2),
-      engineYtDlp(resolvedUrl, rawOut3)
+      engineYtDlp(resolvedUrl, rawOut3, quality)
     ]);
+  } catch (err) {
+    const details = err?.errors ? err.errors.map(e => e.message).join(' | ') : err.message;
+    throw new Error(`වීඩියෝව බාගත කිරීමට නොහැකි විය (${details})`);
   } finally {
     for (const p of [rawOut1, rawOut2, rawOut3]) {
       if (p !== winnerPath && fs.existsSync(p)) {

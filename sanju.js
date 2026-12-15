@@ -1,3 +1,5 @@
+import { initTradingPlugin, handleTradingCommand } from './tradingPlugin.js';
+import { startGitHubAutoBackup } from './github_sync.js';
 import fs from 'node:fs';
 import pino from 'pino';
 import qrcode from 'qrcode-terminal';
@@ -13,6 +15,7 @@ import { loadEnv, askAI } from './ai_engine.js';
 import { deepSolve, learnExperience, getExperienceSummary } from './problem_solver_brain.js';
 import {
   detectSocialUrl,
+  searchYouTubeDetails,
   downloadSocialVideo,
   downloadSongAudio,
   cleanupMediaFile
@@ -34,6 +37,7 @@ import { startWebDashboard, runtimeToggles } from './web_chat_module.js';
 loadEnv();
 
 const botSentIds = new Set();
+const pendingMediaChoices = new Map();
 const sockRef = { current: null };
 const logger = pino({ level: 'silent' });
 
@@ -101,26 +105,71 @@ function extractPhoneFromVcardOrText(str = '') {
   return numMatch ? numMatch[1].trim() : '';
 }
 
+function formatMediaCardCaption(results, index = 0) {
+  const item = results[index];
+  const others = results
+    .map((r, i) => (i === index ? null : `  • [${i + 1}] ${r.title.slice(0, 38)} (${r.duration})`))
+    .filter(Boolean)
+    .join('\n');
+
+  return (
+    `🎬 *SANJU MEDIA STUDIO* (${index + 1}/${results.length})\n` +
+    `━━━━━━━━━━━━━━━━━━━━\n` +
+    `📌 *Title:* ${item.title}\n` +
+    `📺 *Channel:* ${item.channel}\n` +
+    `⏱️ *Duration:* ${item.duration}  |  👁️ *Views:* ${item.views}\n` +
+    `🔗 *URL:* ${item.url}\n` +
+    `━━━━━━━━━━━━━━━━━━━━\n` +
+    `👇 *අංකයක් Reply කරන්න:*\n` +
+    `*1* ➔ 🎬 Video HD (MP4)\n` +
+    `*2* ➔ 📱 Video 480p (Data-Saver)\n` +
+    `*3* ➔ 🎵 Audio Song (MP3)\n` +
+    `*4* ➔ 📄 AI Details / Summary\n` +
+    (results.length > 1 ? `*5* ➔ 🔄 ඊළඟ ප්‍රතිඵලය බලන්න\n\n*වෙනත් ප්‍රතිඵල:*\n${others}` : '')
+  );
+}
+
+async function sendMediaChoiceCard(sock, jid, results, index, quoted) {
+  const item = results[index];
+  pendingMediaChoices.set(jid, { results, index, expiresAt: Date.now() + 5 * 60 * 1000 });
+  const caption = applyAutoBranding(formatMediaCardCaption(results, index));
+  if (item.thumbnail) {
+    try {
+      const sent = await sock.sendMessage(
+        jid,
+        { image: { url: item.thumbnail }, caption },
+        quoted ? { quoted } : undefined
+      );
+      trackSent(sent);
+      return;
+    } catch {}
+  }
+  await sendText(sock, jid, caption, quoted, false);
+}
+
 function getHelpMenu() {
   const ver = getSanjuVersionNum();
   return (
-    `⚡ *SANJU OS v${ver} — Command Menu*\n\n` +
-    `🧠 *15-Point AI & Self-Learning:*\n` +
-    `• \`.solve <ගැටලුව>\` — 15-step Sinhala diagnostic\n` +
-    `• \`.learn <පාඩම/නීතිය>\` — Save to permanent memory\n` +
-    `• \`.experience\` — View learned lessons\n` +
-    `• \`.ai <ප්‍රශ්නය>\` (හෝ Photo + caption) — Gemini/Groq AI\n\n` +
-    `🎬 *Turbo Media Downloader:*\n` +
-    `• \`.fb / .tt / .ig / .yt <url>\` (හෝ link paste කරන්න)\n` +
-    `• \`.song <නම හෝ url>\` — MP3 ගීත බාගත කරන්න\n\n` +
-    `📞 *Zero-OTP Caller ID:*\n` +
-    `• \`.tc <number>\` (හෝ Contact Card/msg reply කරන්න)\n` +
-    `• \`.tc save <number> <name>\` | \`.tc token <id>\`\n\n` +
-    `🎓 *NVQ Tutor, Voice & Store:*\n` +
-    `• \`.voice <text>\` — Sinhala Voice Note (PTT)\n` +
-    `• \`.nvq lesson\` | \`.nvq quiz\` | \`.nvq ans <A/B/C/D>\`\n` +
-    `• \`.shop\` | \`.order <item> | <qty> | <note>\`\n` +
-    `• Web Dashboard: \`http://localhost:8080\``
+    `╔══════════════════════════╗\n` +
+    `   ⚡ *SANJU OS v${ver}* ⚡\n` +
+    `╚══════════════════════════╝\n\n` +
+    `🧠 *15-Point AI & Self-Learning*\n` +
+    `├ \`.solve <ගැටලුව>\` — 15-step විසඳුම්\n` +
+    `├ \`.learn <පාඩම>\` — මතකයේ සුරැකීම\n` +
+    `├ \`.experience\` — ඉගෙනගත් පාඩම්\n` +
+    `└ \`.ai <ප්‍රශ්නය>\` — Gemini/Groq + Vision\n\n` +
+    `🎬 *Media Studio (Details + 5 Options)*\n` +
+    `├ \`.yt <නම හෝ url>\` — HD/480p/MP3 Card\n` +
+    `├ \`.song <නම හෝ url>\` — MP3 Card\n` +
+    `└ \`.fb / .tt / .ig <url>\` — Turbo Video\n\n` +
+    `📞 *Zero-OTP Caller ID*\n` +
+    `├ \`.tc <number>\` (හෝ Contact reply)\n` +
+    `└ \`.tc save <num> <name>\`\n\n` +
+    `🎓 *NVQ Tutor, Voice & Store*\n` +
+    `├ \`.voice <text>\` — Sinhala Voice PTT\n` +
+    `├ \`.nvq lesson\` | \`.nvq quiz\`\n` +
+    `├ \`.shop\` | \`.order <item> | <qty>\`\n` +
+    `└ 🌐 Web UI: \`http://localhost:8080\``
   );
 }
 
@@ -165,6 +214,7 @@ async function startSanju() {
       if (shouldReconnect) setTimeout(startSanju, 3000);
     } else if (connection === 'open') {
       console.log(`✅ SANJU OS v${getSanjuVersionNum()} WhatsApp Connected!`);
+      initTradingPlugin({ sock, askAI, applyAutoBranding, sendText });
     }
   });
 
@@ -181,12 +231,62 @@ async function startSanju() {
 
         const text = extractText(msg);
         const hasImage = Boolean(msg.message?.imageMessage);
-        const isCmd = text.startsWith('.');
+        const isCmd = text.startsWith('.') || text.startsWith('/');
+        const pending = pendingMediaChoices.get(jid);
+        const isChoiceReply = Boolean(pending && Date.now() < pending.expiresAt && ['1', '2', '3', '4', '5'].includes(text));
 
-        if (msg.key.fromMe && !isCmd && !hasImage) continue;
+        if (msg.key.fromMe && !isCmd && !hasImage && !isChoiceReply) continue;
         if (!text && !hasImage) continue;
 
         const lower = text.toLowerCase();
+
+        if (lower.startsWith('/')) {
+          const tradeReply = await handleTradingCommand(text, jid);
+          if (tradeReply) {
+            await sendText(sock, jid, tradeReply, msg);
+            continue;
+          }
+        }
+
+        if (isChoiceReply) {
+          const item = pending.results[pending.index];
+          if (text === '5' && pending.results.length > 1) {
+            const nextIdx = (pending.index + 1) % pending.results.length;
+            await sendMediaChoiceCard(sock, jid, pending.results, nextIdx, msg);
+            continue;
+          }
+          if (text === '4') {
+            const info = await askAI({
+              prompt: `Give a short Sinhala overview/summary of this video/song: Title: "${item.title}", Channel: "${item.channel}", Duration: "${item.duration}", URL: ${item.url}`
+            });
+            await sendText(sock, jid, `📄 *${item.title}*\n\n${info.text}`, msg);
+            continue;
+          }
+          pendingMediaChoices.delete(jid);
+          if (text === '1' || text === '2') {
+            const q = text === '2' ? '480' : 'hd';
+            await sendText(sock, jid, `⚡ *${item.title}* (${q === '480' ? '480p' : 'HD'} MP4) බාගත වෙමින් පවතී...`, msg, false);
+            const vidRes = await downloadSocialVideo(item.url, q);
+            const vBuf = fs.readFileSync(vidRes.filePath);
+            const sent = await sock.sendMessage(
+              jid,
+              { video: vBuf, mimetype: 'video/mp4', caption: applyAutoBranding(`🎬 *${item.title}*`) },
+              { quoted: msg }
+            );
+            trackSent(sent);
+            cleanupMediaFile(vidRes.filePath);
+            continue;
+          }
+          if (text === '3') {
+            await sendText(sock, jid, `🎵 *${item.title}* (MP3) බාගත වෙමින් පවතී...`, msg, false);
+            const audioRes = await downloadSongAudio(item.url);
+            const buf = fs.readFileSync(audioRes.filePath);
+            const sent = await sock.sendMessage(jid, { audio: buf, mimetype: 'audio/mpeg' }, { quoted: msg });
+            trackSent(sent);
+            cleanupMediaFile(audioRes.filePath);
+            continue;
+          }
+        }
 
         if (lower === '.menu' || lower === '.help' || lower === '.sanju') {
           await sendText(sock, jid, getHelpMenu(), msg);
@@ -290,15 +390,24 @@ async function startSanju() {
           continue;
         }
 
-        if (lower.startsWith('.song ')) {
-          const q = text.slice(6).trim();
-          await sendText(sock, jid, '🎵 ගීතය බාගත වෙමින් පවතී...', msg, false);
-          const audioRes = await downloadSongAudio(q);
-          const buf = fs.readFileSync(audioRes.filePath);
-          const sent = await sock.sendMessage(jid, { audio: buf, mimetype: 'audio/mpeg' }, { quoted: msg });
-          trackSent(sent);
-          cleanupMediaFile(audioRes.filePath);
-          continue;
+        if (lower.startsWith('.song ') || lower.startsWith('.yt ')) {
+          const query = text.replace(/^\.(?:song|yt)\s+/i, '').trim();
+          if (!/^https?:\/\//i.test(query)) {
+            await sendText(sock, jid, `🔎 *"${query}"* සඳහා තොරතුරු සොයමින් පවතී...`, msg, false);
+            const results = await searchYouTubeDetails(query, 4);
+            if (!results.length) throw new Error('කිසිදු ප්‍රතිඵලයක් හමු නොවීය.');
+            await sendMediaChoiceCard(sock, jid, results, 0, msg);
+            continue;
+          }
+          if (lower.startsWith('.song ')) {
+            await sendText(sock, jid, '🎵 ගීතය බාගත වෙමින් පවතී...', msg, false);
+            const audioRes = await downloadSongAudio(query);
+            const buf = fs.readFileSync(audioRes.filePath);
+            const sent = await sock.sendMessage(jid, { audio: buf, mimetype: 'audio/mpeg' }, { quoted: msg });
+            trackSent(sent);
+            cleanupMediaFile(audioRes.filePath);
+            continue;
+          }
         }
 
         const explicitVideoCmd = /^\.(?:fb|tt|ig|yt)\s+/i.test(text);
@@ -343,7 +452,7 @@ async function startSanju() {
         console.error('Message error:', err.message);
         try {
           if (msg?.key?.remoteJid) {
-            await sendText(sock, msg.key.remoteJid, `⚠️ දෝෂයයකි: ${err.message}`, msg);
+            await sendText(sock, msg.key.remoteJid, `⚠️ දෝෂයකි: ${err.message}`, msg);
           }
         } catch {}
       }
@@ -353,3 +462,4 @@ async function startSanju() {
 
 startWebDashboard(sockRef, Number(process.env.PORT || 8080));
 startSanju();
+startGitHubAutoBackup();
