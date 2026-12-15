@@ -50,5 +50,29 @@
     "createdAt": "2026-12-15T18:57:00.109Z",
     "lastPrice": 55.87,
     "activatedAt": "2026-12-15T18:59:27.307Z"
+  },
+  {
+    "trade_id": "TRD-556909",
+    "pair": "SOXSUSDT",
+    "direction": "SHORT",
+    "status": "PENDING",
+    "entry": 51.475,
+    "fvgTop": 51.53,
+    "fvgBottom": 51.42,
+    "sl": 54.4025,
+    "originalSl": 54.4025,
+    "tp1": 47.083749999999995,
+    "tp2": 44.15625,
+    "tp1Hit": false,
+    "planned_rr": 2.5,
+    "units": 3.4158838599487593,
+    "positionUsdt": 175.8326216908624,
+    "riskAmount": 10,
+    "safeLeverage": 1,
+    "htf_setup": "Closed 4H CRT Bearish Sweep",
+    "ltf_trigger": "5m MSS + Unmitigated Bearish FVG",
+    "orderflow_confluence": "OI -0.19% | CVD +$8502 | FR 0.0000%",
+    "btc_regime": "BEARISH_TREND",
+    "createdAt": "2026-12-15T19:22:36.911Z"
   }
 ]

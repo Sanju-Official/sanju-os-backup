@@ -134,8 +134,11 @@ function formatPrice(p) {
 
 async function notifyOwner(text) {
   try {
-    if (botSock && ownerJid) {
-      await botSock.sendMessage(ownerJid, { text });
+    const rawJid = ownerJid || botSock?.user?.id || '94756812645@s.whatsapp.net';
+    const targetJid = rawJid.replace(/:\d+@/, '@');
+    if (botSock && targetJid) {
+      console.log('📤 [TradingPlugin] Sending WhatsApp alert to:', targetJid);
+      await botSock.sendMessage(targetJid, { text });
     }
   } catch (err) {
     console.error('[TradingPlugin] WhatsApp notify error:', err.message);
@@ -762,7 +765,7 @@ async function checkActiveTradesLifecycle() {
 
 export function initTradingPlugin(sock, owner, askAiFunc) {
   botSock = sock;
-  ownerJid = owner;
+  ownerJid = (owner || sock?.user?.id || '94756812645@s.whatsapp.net').replace(/:\d+@/, '@');
   aiHelper = askAiFunc;
 
   const cfg = getRiskConfig();
@@ -999,4 +1002,25 @@ export async function handleTradingCommand(sock, senderJid, text, askAiFunc) {
   }
 
   return false;
+}
+
+
+export async function getChartCandles(symbol = 'BTCUSDT', tf = '5m') {
+  const map = {
+    '5m': ['5', '5m', 120],
+    '15m': ['15', '15m', 120],
+    '4h': ['240', '4h', 80]
+  };
+  const [bybitTf, binanceTf, limit] = map[tf] || map['5m'];
+  const klines = await fetchKlines(symbol.toUpperCase(), bybitTf, binanceTf, limit);
+  const seen = new Set();
+  const out = [];
+  for (const k of klines) {
+    const t = Math.floor(k.time / 1000);
+    if (!seen.has(t)) {
+      seen.add(t);
+      out.push({ time: t, open: k.open, high: k.high, low: k.low, close: k.close });
+    }
+  }
+  return out.sort((a, b) => a.time - b.time);
 }
