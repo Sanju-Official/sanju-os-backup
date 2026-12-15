@@ -1,0 +1,15 @@
+{
+  "name": "sanju-os",
+  "version": "1.0.0",
+  "description": "SANJU OS - Termux Personal & Business AI Assistant",
+  "type": "module",
+  "main": "sanju.js",
+  "scripts": {
+    "start": "node sanju.js"
+  },
+  "dependencies": {
+    "@whiskeysockets/baileys": "^6.7.9",
+    "pino": "^9.5.0",
+    "qrcode-terminal": "^0.12.0"
+  }
+}
