@@ -134,11 +134,11 @@ function formatPrice(p) {
 
 async function notifyOwner(text) {
   try {
-    const rawJid = ownerJid || botSock?.user?.id || '94756812645@s.whatsapp.net';
+    const sock = botSock?.sock || botSock;
+    const rawJid = ownerJid || sock?.user?.id || '94756812645@s.whatsapp.net';
     const targetJid = rawJid.replace(/:\d+@/, '@');
-    if (botSock && targetJid) {
-      console.log('📤 [TradingPlugin] Sending WhatsApp alert to:', targetJid);
-      await botSock.sendMessage(targetJid, { text });
+    if (sock && typeof sock.sendMessage === 'function' && targetJid) {
+      await sock.sendMessage(targetJid, { text });
     }
   } catch (err) {
     console.error('[TradingPlugin] WhatsApp notify error:', err.message);
@@ -320,14 +320,7 @@ async function updateBtcRegime() {
       }
     }
 
-    btcRegimeCache = {
-      state,
-      bias,
-      price,
-      ema20,
-      ema50,
-      updatedAt: new Date().toISOString()
-    };
+    btcRegimeCache = { state, bias, price, ema20, ema50, updatedAt: new Date().toISOString() };
   } catch (err) {
     console.error('[TradingPlugin] BTC Regime update failed:', err.message);
   }
@@ -763,10 +756,14 @@ async function checkActiveTradesLifecycle() {
   }
 }
 
-export function initTradingPlugin(sock, owner, askAiFunc) {
-  botSock = sock;
-  ownerJid = (owner || sock?.user?.id || '94756812645@s.whatsapp.net').replace(/:\d+@/, '@');
-  aiHelper = askAiFunc;
+export function initTradingPlugin(sockOrOpts, owner, askAiFunc) {
+  const isObj = sockOrOpts && typeof sockOrOpts === 'object' && !sockOrOpts.sendMessage && sockOrOpts.sock;
+  botSock = isObj ? sockOrOpts.sock : sockOrOpts;
+  aiHelper = isObj ? (sockOrOpts.askAI || sockOrOpts.askAi) : askAiFunc;
+  const rawOwner = isObj
+    ? (sockOrOpts.ownerJid || botSock?.user?.id || '94756812645@s.whatsapp.net')
+    : (owner || botSock?.user?.id || '94756812645@s.whatsapp.net');
+  ownerJid = rawOwner.replace(/:\d+@/, '@');
 
   const cfg = getRiskConfig();
   if (lifecycleTimer) clearInterval(lifecycleTimer);
@@ -848,17 +845,56 @@ export async function executeTradingAction(action, payload = {}) {
   return { status: 'error', message: 'Unknown action' };
 }
 
-export async function handleTradingCommand(sock, senderJid, text, askAiFunc) {
-  if (!text || !text.startsWith('/')) return false;
+export async function getChartCandles(symbol = 'BTCUSDT', tf = '5m') {
+  const map = {
+    '5m': ['5', '5m', 120],
+    '15m': ['15', '15m', 120],
+    '4h': ['240', '4h', 80]
+  };
+  const [bybitTf, binanceTf, limit] = map[tf] || map['5m'];
+  const klines = await fetchKlines(symbol.toUpperCase(), bybitTf, binanceTf, limit);
+  const seen = new Set();
+  const out = [];
+  for (const k of klines) {
+    const t = Math.floor(k.time / 1000);
+    if (!seen.has(t)) {
+      seen.add(t);
+      out.push({ time: t, open: k.open, high: k.high, low: k.low, close: k.close });
+    }
+  }
+  return out.sort((a, b) => a.time - b.time);
+}
+
+export async function handleTradingCommand(arg1, arg2, arg3, arg4) {
+  let useSock = null;
+  let senderJid = null;
+  let text = '';
+  let askAiFunc = aiHelper;
+
+  if (typeof arg1 === 'string') {
+    text = arg1;
+    senderJid = arg2;
+  } else {
+    useSock = arg1;
+    senderJid = arg2;
+    text = arg3 || '';
+    askAiFunc = arg4 || aiHelper;
+  }
+
+  if (!text || !text.startsWith('/')) return null;
   const parts = text.trim().split(/\s+/);
   const cmd = parts[0].toLowerCase();
-  const arg1 = parts[1]?.toLowerCase();
+  const argCmd = parts[1]?.toLowerCase();
 
   const tradingCmds = ['/scan', '/autoscan', '/active', '/risk', '/stats', '/newslock', '/journal_ai', '/tradehelp'];
-  if (!tradingCmds.includes(cmd)) return false;
+  if (!tradingCmds.includes(cmd)) return null;
 
+  let finalReply = '';
   const reply = async (msg) => {
-    try { await sock.sendMessage(senderJid, { text: msg }); } catch (_) {}
+    finalReply = msg;
+    if (useSock && senderJid) {
+      try { await useSock.sendMessage(senderJid, { text: msg }); } catch (_) {}
+    }
   };
 
   if (cmd === '/tradehelp') {
@@ -872,25 +908,27 @@ export async function handleTradingCommand(sock, senderJid, text, askAiFunc) {
       `• \`/newslock on\` | \`off\` — Manual News Lockout\n` +
       `• \`/journal_ai\` — AI Trade Journal විශ්ලේෂණය (සිංහලෙන්)`
     );
-    return true;
+    return useSock ? true : finalReply;
   }
 
   if (cmd === '/scan') {
-    await reply('🔍 *4-Layer Institutional Scan ආරම්භ කරන ලදී...*');
+    if (botSock && senderJid) {
+      try { await botSock.sendMessage(senderJid, { text: '🔍 *4-Layer Institutional Scan ආරම්භ කරන ලදී...*' }); } catch (_) {}
+    }
     const res = await runInstitutionalScan(true);
     await reply(res.message);
-    return true;
+    return useSock ? true : finalReply;
   }
 
   if (cmd === '/autoscan') {
     const cfg = getRiskConfig();
-    if (arg1 === 'on') {
+    if (argCmd === 'on') {
       cfg.autoScan = true;
       saveRiskConfig(cfg);
       if (autoScanTimer) clearInterval(autoScanTimer);
       autoScanTimer = setInterval(() => runInstitutionalScan(false), 15 * 60000);
       await reply('✅ *Auto-Scan ON:* සෑම මිනිත්තු 15කට වරක්ම Top 25 Coins ස්වයංක්‍රීයව Scan වේ.');
-    } else if (arg1 === 'off') {
+    } else if (argCmd === 'off') {
       cfg.autoScan = false;
       saveRiskConfig(cfg);
       if (autoScanTimer) { clearInterval(autoScanTimer); autoScanTimer = null; }
@@ -898,16 +936,16 @@ export async function handleTradingCommand(sock, senderJid, text, askAiFunc) {
     } else {
       await reply(`ℹ️ Auto-Scan දැනට: *${cfg.autoScan ? 'ON' : 'OFF'}* (භාවිතය: \`/autoscan on\` හෝ \`off\`)`);
     }
-    return true;
+    return useSock ? true : finalReply;
   }
 
   if (cmd === '/newslock') {
     const cfg = getRiskConfig();
-    if (arg1 === 'on') {
+    if (argCmd === 'on') {
       cfg.newsLock = true;
       saveRiskConfig(cfg);
       await reply('📰 *Manual News Lock ON:* ඉහළ බලපෑමක් ඇති News අවස්ථා සඳහා නව Signals නවතා ඇත.');
-    } else if (arg1 === 'off') {
+    } else if (argCmd === 'off') {
       cfg.newsLock = false;
       saveRiskConfig(cfg);
       await reply('✅ *Manual News Lock OFF* කරන ලදී.');
@@ -915,7 +953,7 @@ export async function handleTradingCommand(sock, senderJid, text, askAiFunc) {
       const nl = isNewsLocked(cfg);
       await reply(`📰 News Lock Status: *${nl.locked ? 'LOCKED' : 'OPEN'}* ${nl.reason ? `(${nl.reason})` : ''}`);
     }
-    return true;
+    return useSock ? true : finalReply;
   }
 
   if (cmd === '/risk') {
@@ -924,20 +962,20 @@ export async function handleTradingCommand(sock, senderJid, text, askAiFunc) {
     const cfg = getRiskConfig();
     if (isNaN(bal) || isNaN(risk) || bal <= 0 || risk <= 0 || risk > 10) {
       await reply(`⚖️ *Current Risk Config:*\n• Balance: $${cfg.balance}\n• Risk: ${cfg.riskPercent}%\n\nවෙනස් කිරීමට: \`/risk 500 1\``);
-      return true;
+      return useSock ? true : finalReply;
     }
     cfg.balance = bal;
     cfg.riskPercent = risk;
     saveRiskConfig(cfg);
     await reply(`✅ *Risk Config Updated:*\n• Capital: $${bal}\n• Risk per Trade: ${risk}% ($${(bal * risk / 100).toFixed(2)})`);
-    return true;
+    return useSock ? true : finalReply;
   }
 
   if (cmd === '/active') {
     const trades = getActiveTrades();
     if (trades.length === 0) {
       await reply('📭 දැනට Active හෝ Pending Trades කිසිවක් නැත.');
-      return true;
+      return useSock ? true : finalReply;
     }
     let msg = `📊 *ACTIVE TRADES (${trades.length})*\n\n`;
     for (const t of trades) {
@@ -950,7 +988,7 @@ export async function handleTradingCommand(sock, senderJid, text, askAiFunc) {
       msg += `  Live PnL: *${pnlR >= 0 ? '+' : ''}${pnlR.toFixed(2)}R*\n\n`;
     }
     await reply(msg.trim());
-    return true;
+    return useSock ? true : finalReply;
   }
 
   if (cmd === '/stats') {
@@ -971,21 +1009,23 @@ export async function handleTradingCommand(sock, senderJid, text, askAiFunc) {
       `• *News Lock:* ${nl.locked ? `🔴 ${nl.reason}` : '🟢 CLEAR'}\n` +
       `• *Auto-Scan:* ${cfg.autoScan ? '🟢 ON' : '⚪ OFF'}`
     );
-    return true;
+    return useSock ? true : finalReply;
   }
 
   if (cmd === '/journal_ai') {
     const journal = getTradeJournal();
     if (journal.length === 0) {
       await reply('📓 තවම Closed Trades කිසිවක් `trade_journal.json` හි සටහන් වී නැත.');
-      return true;
+      return useSock ? true : finalReply;
     }
     const aiFn = askAiFunc || aiHelper;
     if (!aiFn) {
       await reply('⚠️ AI Helper සම්බන්ධ වී නැත.');
-      return true;
+      return useSock ? true : finalReply;
     }
-    await reply('🧠 *AI Trade Journal විශ්ලේෂණය කරමින් පවතී...*');
+    if (botSock && senderJid) {
+      try { await botSock.sendMessage(senderJid, { text: '🧠 *AI Trade Journal විශ්ලේෂණය කරමින් පවතී...*' }); } catch (_) {}
+    }
     const prompt =
       `Analyze this crypto trading journal JSON and reply strictly in natural Sinhala with:\n` +
       `1. Best & worst trading session win-rates (Asia, London, New_York).\n` +
@@ -998,29 +1038,8 @@ export async function handleTradingCommand(sock, senderJid, text, askAiFunc) {
     } catch (err) {
       await reply(`⚠️ AI Analysis error: ${err.message}`);
     }
-    return true;
+    return useSock ? true : finalReply;
   }
 
-  return false;
-}
-
-
-export async function getChartCandles(symbol = 'BTCUSDT', tf = '5m') {
-  const map = {
-    '5m': ['5', '5m', 120],
-    '15m': ['15', '15m', 120],
-    '4h': ['240', '4h', 80]
-  };
-  const [bybitTf, binanceTf, limit] = map[tf] || map['5m'];
-  const klines = await fetchKlines(symbol.toUpperCase(), bybitTf, binanceTf, limit);
-  const seen = new Set();
-  const out = [];
-  for (const k of klines) {
-    const t = Math.floor(k.time / 1000);
-    if (!seen.has(t)) {
-      seen.add(t);
-      out.push({ time: t, open: k.open, high: k.high, low: k.low, close: k.close });
-    }
-  }
-  return out.sort((a, b) => a.time - b.time);
+  return null;
 }

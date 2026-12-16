@@ -1,1 +1,15 @@
-[]
+[
+  {
+    "trade_id": "TRD-556909",
+    "date": "2026-12-16T01:06:09.389Z",
+    "session": "Asia",
+    "pair": "SOXSUSDT",
+    "direction": "SHORT",
+    "htf_setup": "Closed 4H CRT Bearish Sweep",
+    "ltf_trigger": "5m MSS + Unmitigated Bearish FVG",
+    "orderflow_confluence": "OI -0.19% | CVD +$8502 | FR 0.0000%",
+    "planned_rr": 2.5,
+    "realized_r": -1,
+    "outcome": "LOSS"
+  }
+]
