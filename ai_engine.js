@@ -1,3 +1,4 @@
+import { SANJU_SYSTEM_PROMPT } from "./sanju_persona.js";
 import dns from 'node:dns';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -274,7 +275,7 @@ async function callGroq({ prompt, systemPrompt, imageBase64, mimeType }) {
 
 export async function askAI({ prompt, systemPrompt = '', imageBase64 = '', mimeType = 'image/jpeg', preferProvider = '' }) {
   const mode = (preferProvider || state.providerMode || 'AUTO').toUpperCase();
-  const baseSystem =
+  let baseSystem =
     systemPrompt ||
     'You are SANJU, a helpful, intelligent personal and business AI assistant running on Android Termux. Reply naturally in clear Sinhala and English as appropriate. Never discuss cryptocurrency, stocks, or trading.';
 
@@ -285,7 +286,8 @@ export async function askAI({ prompt, systemPrompt = '', imageBase64 = '', mimeT
       ? ['GROQ', 'GEMINI']
       : ['GEMINI', 'GROQ'];
 
-  const errors = [];
+  if (!systemPrompt) { baseSystem = SANJU_SYSTEM_PROMPT; } // SANJU_OVERRIDE
+    const errors = [];
   for (const provider of order) {
     try {
       if (provider === 'GEMINI' && state.geminiKey) {

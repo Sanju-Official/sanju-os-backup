@@ -1,3 +1,4 @@
+import { produceNovaReel } from './director_engine.js';
 import { generateInvoicePdf, startTermuxBridge, startMorningBriefing } from './upgrades_engine.js';
 import { initTradingPlugin, handleTradingCommand } from './tradingPlugin.js';
 import { startGitHubAutoBackup } from './github_sync.js';
@@ -256,6 +257,16 @@ async function startSanju() {
           }
         }
 
+      if (/^\.(reel|shorts|director)\b/i.test(lower)) {
+        const topic = text.replace(/^\.(reel|shorts|director)\s*/i, '').trim();
+        if (topic) {
+          await produceNovaReel({ topic, askAI, sock, jid, replyMsg: msg });
+        } else {
+          await sendText(sock, jid, '🎬 භාවිතය: `.reel <topic>` (උදා: `.reel Sri Lanka EV market ගැන සිංහලෙන්`)', msg);
+        }
+        continue;
+      }
+
         if (isChoiceReply) {
           const item = pending.results[pending.index];
           if (text === '5' && pending.results.length > 1) {
@@ -452,7 +463,7 @@ async function startSanju() {
         if (!msg.key.fromMe && !jid.endsWith('@g.us') && runtimeToggles.publicAutoReply) {
           const catalogJson = JSON.stringify(loadCatalog());
           const out = await askAI({
-            prompt: `Customer message: "${text}"\nReply politely in Sinhala/English as SANJU Business Assistant using this Store Catalog: ${catalogJson}`
+            prompt: `Customer message: "${text}"\nReply in your natural Sanju style (playful/silly for casual talk, logical 4-step for serious questions). Only if they ask about buying products, use this Store Catalog: ${catalogJson}`
           });
           await sendText(sock, jid, out.text, msg);
         }

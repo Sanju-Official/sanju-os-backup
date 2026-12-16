@@ -1,3 +1,5 @@
+import { produceNovaReel } from './director_engine.js';
+import { generateInvoicePdf, startTermuxBridge, startMorningBriefing } from './upgrades_engine.js';
 import { initTradingPlugin, handleTradingCommand } from './tradingPlugin.js';
 import { startGitHubAutoBackup } from './github_sync.js';
 import fs from 'node:fs';
@@ -215,6 +217,13 @@ async function startSanju() {
     } else if (connection === 'open') {
       console.log(`✅ SANJU OS v${getSanjuVersionNum()} WhatsApp Connected!`);
       initTradingPlugin({ sock, askAI, applyAutoBranding, sendText });
+
+    if (!globalThis.__sanjuUpgradesStarted) {
+      globalThis.__sanjuUpgradesStarted = true;
+      const _ownerJid = typeof OWNER_JID !== 'undefined' ? OWNER_JID : (typeof ownerJid !== 'undefined' ? ownerJid : sock.user?.id?.replace(/:.*@/, '@'));
+      try { startTermuxBridge(sock, _ownerJid); } catch (e) { console.error('TermuxBridge:', e.message); }
+      try { startMorningBriefing(sock, _ownerJid); } catch (e) { console.error('MorningBriefing:', e.message); }
+    }
     }
   });
 
@@ -247,6 +256,16 @@ async function startSanju() {
             continue;
           }
         }
+
+      if (/^\.(reel|shorts|director)\b/i.test(lower)) {
+        const topic = text.replace(/^\.(reel|shorts|director)\s*/i, '').trim();
+        if (topic) {
+          await produceNovaReel({ topic, askAI, sock, jid, replyMsg: msg });
+        } else {
+          await sendText(sock, jid, '🎬 භාවිතය: `.reel <topic>` (උදා: `.reel Sri Lanka EV market ගැන සිංහලෙන්`)', msg);
+        }
+        continue;
+      }
 
         if (isChoiceReply) {
           const item = pending.results[pending.index];
