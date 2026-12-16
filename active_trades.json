@@ -3,15 +3,15 @@
     "trade_id": "TRD-018400",
     "pair": "ETHUSDT",
     "direction": "SHORT",
-    "status": "ACTIVE",
+    "status": "BREAKEVEN",
     "entry": 1404.65,
     "fvgTop": 1404.69,
     "fvgBottom": 1404.61,
-    "sl": 1427.2764285714286,
+    "sl": 1404.65,
     "originalSl": 1427.2764285714286,
     "tp1": 1370.7103571428574,
     "tp2": 1348.0839285714287,
-    "tp1Hit": false,
+    "tp1Hit": true,
     "planned_rr": 2.5,
     "units": 0.4419610442908117,
     "positionUsdt": 620.8005808630886,
@@ -22,7 +22,7 @@
     "orderflow_confluence": "OI 0.07% | CVD $-54177 | FR 0.0046%",
     "btc_regime": "BEARISH_TREND",
     "createdAt": "2026-12-15T18:56:58.402Z",
-    "lastPrice": 1408.2,
+    "lastPrice": 1355.84,
     "activatedAt": "2026-12-15T19:00:57.968Z"
   },
   {
@@ -48,7 +48,7 @@
     "orderflow_confluence": "OI -0.12% | CVD $-24513 | FR 0.0003%",
     "btc_regime": "BEARISH_TREND",
     "createdAt": "2026-12-15T18:57:00.109Z",
-    "lastPrice": 55.93,
+    "lastPrice": 54.79,
     "activatedAt": "2026-12-15T18:59:27.307Z"
   },
   {
@@ -74,7 +74,7 @@
     "orderflow_confluence": "OI -0.92% | CVD +$2533 | FR -0.0327%",
     "btc_regime": "BEARISH_TREND",
     "createdAt": "2026-12-16T02:18:07.098Z",
-    "lastPrice": 50.05
+    "lastPrice": 50.68
   },
   {
     "trade_id": "TRD-578929",
@@ -99,7 +99,7 @@
     "orderflow_confluence": "OI -1.64% | CVD $-142 | FR 0.0050%",
     "btc_regime": "BEARISH_TREND",
     "createdAt": "2026-12-16T04:49:38.939Z",
-    "lastPrice": 0.9775,
+    "lastPrice": 0.9454,
     "activatedAt": "2026-12-16T04:59:12.481Z"
   }
 ]
