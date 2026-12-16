@@ -22,7 +22,7 @@
     "orderflow_confluence": "OI 0.07% | CVD $-54177 | FR 0.0046%",
     "btc_regime": "BEARISH_TREND",
     "createdAt": "2026-12-15T18:56:58.402Z",
-    "lastPrice": 1388.43,
+    "lastPrice": 1385.78,
     "activatedAt": "2026-12-15T19:00:57.968Z"
   },
   {
@@ -48,14 +48,14 @@
     "orderflow_confluence": "OI -0.12% | CVD $-24513 | FR 0.0003%",
     "btc_regime": "BEARISH_TREND",
     "createdAt": "2026-12-15T18:57:00.109Z",
-    "lastPrice": 55.04,
+    "lastPrice": 54.97,
     "activatedAt": "2026-12-15T18:59:27.307Z"
   },
   {
     "trade_id": "TRD-478308",
     "pair": "SPCXUSDT",
     "direction": "SHORT",
-    "status": "PENDING",
+    "status": "ACTIVE",
     "entry": 148.14,
     "fvgTop": 148.15,
     "fvgBottom": 148.13,
@@ -73,6 +73,8 @@
     "ltf_trigger": "5m MSS + Unmitigated Bearish FVG",
     "orderflow_confluence": "OI 0.67% | CVD $-24942 | FR 0.0000%",
     "btc_regime": "BEARISH_TREND",
-    "createdAt": "2026-12-16T01:27:58.309Z"
+    "createdAt": "2026-12-16T01:27:58.309Z",
+    "lastPrice": 148.02,
+    "activatedAt": "2026-12-16T01:43:39.456Z"
   }
 ]
