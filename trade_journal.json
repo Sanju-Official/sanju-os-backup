@@ -11,5 +11,18 @@
     "planned_rr": 2.5,
     "realized_r": -1,
     "outcome": "LOSS"
+  },
+  {
+    "trade_id": "TRD-478308",
+    "date": "2026-12-16T05:16:31.350Z",
+    "session": "Asia",
+    "pair": "SPCXUSDT",
+    "direction": "SHORT",
+    "htf_setup": "Closed 4H CRT Bearish Sweep",
+    "ltf_trigger": "5m MSS + Unmitigated Bearish FVG",
+    "orderflow_confluence": "OI 0.67% | CVD $-24942 | FR 0.0000%",
+    "planned_rr": 2.5,
+    "realized_r": -1,
+    "outcome": "LOSS"
   }
 ]
