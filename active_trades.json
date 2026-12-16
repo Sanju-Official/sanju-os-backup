@@ -50,5 +50,29 @@
     "createdAt": "2026-12-15T18:57:00.109Z",
     "lastPrice": 55.04,
     "activatedAt": "2026-12-15T18:59:27.307Z"
+  },
+  {
+    "trade_id": "TRD-478308",
+    "pair": "SPCXUSDT",
+    "direction": "SHORT",
+    "status": "PENDING",
+    "entry": 148.14,
+    "fvgTop": 148.15,
+    "fvgBottom": 148.13,
+    "sl": 150.81392857142856,
+    "originalSl": 150.81392857142856,
+    "tp1": 144.12910714285712,
+    "tp2": 141.45517857142855,
+    "tp1Hit": false,
+    "planned_rr": 2.5,
+    "units": 1.8699078402564415,
+    "positionUsdt": 277.0081474555892,
+    "riskAmount": 5,
+    "safeLeverage": 7,
+    "htf_setup": "Closed 4H CRT Bearish Sweep",
+    "ltf_trigger": "5m MSS + Unmitigated Bearish FVG",
+    "orderflow_confluence": "OI 0.67% | CVD $-24942 | FR 0.0000%",
+    "btc_regime": "BEARISH_TREND",
+    "createdAt": "2026-12-16T01:27:58.309Z"
   }
 ]
