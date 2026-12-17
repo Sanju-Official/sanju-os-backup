@@ -1,3 +1,11 @@
+// Global crash guard for Baileys sendRetryRequest 400/500
+process.on("unhandledRejection", (err) => {
+  console.error("[UNHANDLED_REJECTION]", err?.message || err);
+});
+process.on("uncaughtException", (err) => {
+  console.error("[UNCAUGHT_EXCEPTION]", err?.message || err);
+});
+
 import { produceNovaReel } from './director_engine.js';
 import { generateInvoicePdf, startTermuxBridge, startMorningBriefing } from './upgrades_engine.js';
 import { initTradingPlugin, handleTradingCommand } from './tradingPlugin.js';

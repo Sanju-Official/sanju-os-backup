@@ -1,11 +1,11 @@
 {
   "killSwitchAlertedDate": "2026-12-17",
-  "lastScanAt": "2026-12-17T04:37:13.610Z",
+  "lastScanAt": "2026-12-17T07:49:28.847Z",
   "lastScanSummary": "LOCKED by Daily Kill-Switch",
   "btcRegime": {
-    "state": "RANGE",
-    "price": 45042.9,
-    "change24h": 0.09
+    "state": "BULLISH",
+    "price": 45248.6,
+    "change24h": 1.91
   },
   "autoScan": true,
   "dataSource": "BYBIT",

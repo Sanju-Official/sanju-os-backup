@@ -395,6 +395,7 @@ export function initTradingPlugin(opts = {}) {
   scanTimer = setInterval(() => { if (getState().autoScan) runMarketScan(false).catch((e) => console.error("[SCAN_TICK]", e.message)); }, SCAN_INTERVAL_MS);
   console.log("✅ SANJU Trading Plugin v4 (Clean Rebuild) Initialized");
   enforceKillSwitchIfNeeded().catch(() => {});
+  setTimeout(() => runMarketScan(false).catch((e) => console.error("[INIT_SCAN]", e.message)), 8000);
 }
 export async function handleTradingCommand(arg1, arg2, arg3) {
   let text = typeof arg1 === "string" ? arg1.trim() : typeof arg3 === "string" ? arg3.trim() : "";
