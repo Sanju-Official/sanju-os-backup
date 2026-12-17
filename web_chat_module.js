@@ -639,6 +639,7 @@ refreshStats();
     </div>
     <div class="st-row" style="margin-top:12px;">
       <button class="st-btn" onclick="tradingAction('scan')">🔍 Scan Now</button>
+      <button class="st-btn st-btn-grn" onclick="tradingAction('test_alert')">🧪 Test WhatsApp Alert</button>
       <button class="st-btn st-btn-sec" id="btnAutoScan" onclick="tradingAction('toggle_autoscan')">Auto-Scan: --</button>
       <button class="st-btn st-btn-sec" id="btnNewsLock" onclick="tradingAction('toggle_newslock')">Manual NewsLock: --</button>
     </div>
@@ -791,7 +792,8 @@ refreshStats();
         addL(trade.fvgTop, '#a855f7', 'FVG TOP', 3);
         addL(trade.fvgBottom, '#a855f7', 'FVG BOT', 3);
 
-        const sigSec = Math.floor(new Date(trade.createdAt).getTime() / 1000);
+        const refMs = trade.entryCandleTime || (trade.activatedAt ? new Date(trade.activatedAt).getTime() : new Date(trade.createdAt).getTime());
+        const sigSec = Math.floor(refMs / 1000);
         let closest = candles[candles.length - 1], minD = Infinity;
         for (const k of candles) { const d = Math.abs(k.time - sigSec); if (d < minD) { minD = d; closest = k; } }
         tvSeries.setMarkers([{
@@ -799,13 +801,21 @@ refreshStats();
           position: trade.direction === 'SHORT' ? 'aboveBar' : 'belowBar',
           color: trade.direction === 'SHORT' ? '#ef4444' : '#22c55e',
           shape: trade.direction === 'SHORT' ? 'arrowDown' : 'arrowUp',
-          text: 'A+ ' + trade.direction
+          text: 'ENTRY ' + trade.direction + ' @ ' + Number(trade.entry).toFixed(2)
         }]);
-        box.innerHTML = '<div class="st-an-grid">' +
-          '<div class="st-an-step"><b>1. HTF 4H CRT</b>' + (trade.htf_setup || '') + '</div>' +
-          '<div class="st-an-step"><b>2. Order Flow</b>' + (trade.orderflow_confluence || '') + '</div>' +
-          '<div class="st-an-step"><b>3. LTF Sniper</b>' + (trade.ltf_trigger || '') + '</div>' +
-          '<div class="st-an-step"><b>4. Size & Lev</b>USD ' + Number(trade.positionUsdt || 0).toFixed(2) + ' (' + (trade.safeLeverage || 1) + 'x)</div></div>';
+        box.innerHTML = '<div class="st-an-grid">'
+        + '<div class="st-an-item"><b>1. HTF 4H CRT: </b>' + (trade.crtReason || (trade.analysis && trade.analysis.htf) || 'Closed 4H CRT Sweep') + '</div>'
+        + '<div class="st-an-item"><b>2. Order Flow: </b>' + (trade.ofReason || (trade.analysis && trade.analysis.orderFlow) || 'OI / CVD / FR Verified') + '</div>'
+        + '<div class="st-an-item"><b>3. LTF Sniper: </b>' + (trade.ltfReason || (trade.analysis && trade.analysis.ltf) || '5m MSS + Unmitigated FVG') + '</div>'
+        + '<div class="st-an-item"><b>4. Size &amp; Lev: </b>$' + Number(trade.positionSizeUSD || trade.sizeUSD || 0).toFixed(2) + ' (' + (trade.requiredLeverage || trade.leverage || 1) + 'x' + (trade.leverageCapped ? ' MAX' : '') + ')</div>'
+        + '</div>';
+      } else {
+        box.innerHTML = '<div class="st-an-grid">'
+          + '<div class="st-an-item"><b>1. HTF 4H CRT: </b>' + (trade.crtReason || (trade.analysis && trade.analysis.htf) || 'Closed 4H CRT Sweep') + '</div>'
+          + '<div class="st-an-item"><b>2. Order Flow: </b>' + (trade.ofReason || (trade.analysis && trade.analysis.orderFlow) || 'OI / CVD / FR Verified') + '</div>'
+          + '<div class="st-an-item"><b>3. LTF Sniper: </b>' + (trade.ltfReason || (trade.analysis && trade.analysis.ltf) || '5m MSS + Unmitigated FVG') + '</div>'
+          + '<div class="st-an-item"><b>4. Size &amp; Lev: </b>$' + Number(trade.positionSizeUSD || trade.positionUsdt || trade.sizeUSD || 0).toFixed(2) + ' (' + (trade.requiredLeverage || trade.safeLeverage || trade.leverage || 1) + 'x' + (trade.leverageCapped ? ' MAX' : '') + ')</div>'
+          + '</div>';
       } else {
         box.innerHTML = '<div style="margin-top:8px;font-size:12px;color:#94a3b8;">ℹ️ ' + symbol + ' Live Market Chart</div>';
       }

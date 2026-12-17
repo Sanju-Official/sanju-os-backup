@@ -216,7 +216,7 @@ async function startSanju() {
       if (shouldReconnect) setTimeout(startSanju, 3000);
     } else if (connection === 'open') {
       console.log(`✅ SANJU OS v${getSanjuVersionNum()} WhatsApp Connected!`);
-      initTradingPlugin({ sock, askAI, applyAutoBranding, sendText });
+      initTradingPlugin({ getSock: () => sockRef.sock || sock, ownerJid: (sockRef.sock || sock)?.user?.id?.split(':')[0] + '@s.whatsapp.net', askAI });
 
     if (!globalThis.__sanjuUpgradesStarted) {
       globalThis.__sanjuUpgradesStarted = true;

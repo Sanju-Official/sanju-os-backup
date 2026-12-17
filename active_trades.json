@@ -22,22 +22,22 @@
     "orderflow_confluence": "OI 0.07% | CVD $-54177 | FR 0.0046%",
     "btc_regime": "BEARISH_TREND",
     "createdAt": "2026-12-15T18:56:58.402Z",
-    "lastPrice": 1389.65,
+    "lastPrice": 1391,
     "activatedAt": "2026-12-15T19:00:57.968Z"
   },
   {
     "trade_id": "TRD-020109",
     "pair": "SOLUSDT",
     "direction": "SHORT",
-    "status": "ACTIVE",
+    "status": "BREAKEVEN",
     "entry": 55.83,
     "fvgTop": 55.84,
     "fvgBottom": 55.82,
-    "sl": 56.86857142857143,
+    "sl": 55.83,
     "originalSl": 56.86857142857143,
     "tp1": 54.27214285714285,
     "tp2": 53.23357142857142,
-    "tp1Hit": false,
+    "tp1Hit": true,
     "planned_rr": 2.5,
     "units": 9.62861072902337,
     "positionUsdt": 537.5653370013747,
@@ -48,7 +48,7 @@
     "orderflow_confluence": "OI -0.12% | CVD $-24513 | FR 0.0003%",
     "btc_regime": "BEARISH_TREND",
     "createdAt": "2026-12-15T18:57:00.109Z",
-    "lastPrice": 55.01,
+    "lastPrice": 55.08,
     "activatedAt": "2026-12-15T18:59:27.307Z"
   },
   {
@@ -74,6 +74,6 @@
     "orderflow_confluence": "OI -0.92% | CVD +$2533 | FR -0.0327%",
     "btc_regime": "BEARISH_TREND",
     "createdAt": "2026-12-16T02:18:07.098Z",
-    "lastPrice": 42.76
+    "lastPrice": 42.58
   }
 ]
