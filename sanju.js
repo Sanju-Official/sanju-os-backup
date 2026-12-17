@@ -257,8 +257,8 @@ async function startSanju() {
           }
         }
 
-      if (/^\.(reel|shorts|director)\b/i.test(lower)) {
-        const topic = text.replace(/^\.(reel|shorts|director)\s*/i, '').trim();
+      if (/^\.(reel|shorts|director|video|film)\b/i.test(lower)) {
+        const topic = text.replace(/^\.(reel|shorts|director|video|film)\s*/i, '').trim();
         if (topic) {
           await produceNovaReel({ topic, askAI, sock, jid, replyMsg: msg });
         } else {
