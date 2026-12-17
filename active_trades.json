@@ -20,6 +20,7 @@
     "requiredLeverage": 3,
     "leverageCapped": false,
     "highRiskWarning": false,
-    "source": "BYBIT"
+    "source": "BYBIT",
+    "lastPrice": 652.76
   }
 ]
