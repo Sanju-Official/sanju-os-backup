@@ -1,972 +1,427 @@
-import axios from 'axios';
-import fs from 'fs';
-import path from 'path';
+import fs from "fs";
+import path from "path";
+import axios from "axios";
 
-const RISK_CONFIG_FILE = path.resolve('./risk_config.json');
-const ACTIVE_TRADES_FILE = path.resolve('./active_trades.json');
-const TRADE_JOURNAL_FILE = path.resolve('./trade_journal.json');
+const DATA_DIR = process.cwd();
+const RISK_FILE = path.join(DATA_DIR, "risk_config.json");
+const ACTIVE_FILE = path.join(DATA_DIR, "active_trades.json");
+const JOURNAL_FILE = path.join(DATA_DIR, "trade_journal.json");
+const STATE_FILE = path.join(DATA_DIR, "trading_state.json");
 
-const BYBIT_BASE = 'https://api.bybit.com/v5/market';
-const BINANCE_BASE = 'https://fapi.binance.com';
-const NEWS_CALENDAR_URL = 'https://nfs.faireconomy.media/ff_calendar_thisweek.json';
+const BYBIT_BASE = "https://api.bybit.com";
+const BINANCE_BASE = "https://fapi.binance.com";
 
 const MAX_CONCURRENT_TRADES = 2;
 const MAX_SAFE_LEVERAGE = 5;
+const MIN_TURNOVER_USD = 10_000_000;
+const MONITOR_INTERVAL_MS = 35_000;
+const SCAN_INTERVAL_MS = 5 * 60_000;
 
-const EXCLUDED_BASE_ASSETS = new Set([
-  'USDC', 'BUSD', 'TUSD', 'FDUSD', 'DAI', 'USDP', 'USDE', 'EUR', 'USTC', 'PYUSD', 'O',
-  'SOXS', 'SOXL', 'SQQQ', 'TQQQ', 'SPCX', 'SPY', 'QQQ', 'IWM', 'GLD', 'SLV',
-  'NVDA', 'TSLA', 'AAPL', 'MSFT', 'AMZN', 'GOOG', 'GOOGL', 'META', 'NFLX', 'COIN', 'MSTR'
+const BLOCKED_BASES = new Set([
+  "SOXS","SOXL","SQQQ","TQQQ","SPCX","SPY","QQQ","O","AAPL","TSLA","NVDA","MSFT","AMZN","META","GOOG","GOOGL","AMD","PLTR","COIN","MSTR",
+  "USDC","FDUSD","TUSD","BUSD","DAI","USDE","USDP","PYUSD","EUR","GBP","XAUT","PAXG","1000SHIB"
 ]);
 
 let sockGetter = null;
+let directSock = null;
 let configuredOwnerJid = null;
-let aiHelper = null;
-
-let autoScanTimer = null;
-let lifecycleTimer = null;
-let newsTimer = null;
+let monitorTimer = null;
+let scanTimer = null;
 let isScanning = false;
+let isMonitoring = false;
 
-let btcRegimeCache = {
-  state: 'UNKNOWN',
-  bias: 'NEUTRAL',
-  price: 0,
-  ema20: 0,
-  ema50: 0,
-  updatedAt: null
-};
-
-let autoNewsState = {
-  active: false,
-  activeEvent: null,
-  upcomingUsdHigh: [],
-  lastChecked: null
-};
-
-function readJsonSafe(filePath, defaultVal) {
-  try {
-    if (!fs.existsSync(filePath)) {
-      fs.writeFileSync(filePath, JSON.stringify(defaultVal, null, 2));
-      return JSON.parse(JSON.stringify(defaultVal));
-    }
-    const raw = fs.readFileSync(filePath, 'utf8');
-    return raw.trim() ? JSON.parse(raw) : JSON.parse(JSON.stringify(defaultVal));
-  } catch (err) {
-    console.error(`[TradingPlugin] JSON read error (${path.basename(filePath)}):`, err.message);
-    return JSON.parse(JSON.stringify(defaultVal));
-  }
+function readJson(file, fallback) {
+  try { return fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : fallback; }
+  catch { return fallback; }
 }
-
-function writeJsonSafe(filePath, data) {
-  try {
-    fs.writeFileSync(filePath, JSON.stringify(data, null, 2));
-  } catch (err) {
-    console.error(`[TradingPlugin] JSON write error (${path.basename(filePath)}):`, err.message);
-  }
+function writeJson(file, data) {
+  try { fs.writeFileSync(file, JSON.stringify(data, null, 2), "utf8"); }
+  catch (err) { console.error("[TRADING_IO_WRITE]", path.basename(file), err.message); }
 }
-
 function getRiskConfig() {
-  const defaults = {
-    balance: 1000,
-    riskPercent: 1.0,
-    autoScan: false,
-    newsLock: false,
-    autoNewsLock: true,
-    btcRegimeFilter: true,
-    killSwitchLockedDate: null,
-    killSwitchAlertedDate: null
+  const cfg = readJson(RISK_FILE, { balance: 100, riskPercent: 1.0, maxLeverage: MAX_SAFE_LEVERAGE });
+  return {
+    balance: Number(cfg.balance) > 0 ? Number(cfg.balance) : 100,
+    riskPercent: Number(cfg.riskPercent) > 0 ? Number(cfg.riskPercent) : 1.0,
+    maxLeverage: Math.min(MAX_SAFE_LEVERAGE, Math.max(1, Number(cfg.maxLeverage) || MAX_SAFE_LEVERAGE)),
   };
-  return { ...defaults, ...readJsonSafe(RISK_CONFIG_FILE, defaults) };
 }
-
-function saveRiskConfig(cfg) { writeJsonSafe(RISK_CONFIG_FILE, cfg); }
-function getActiveTrades() { return readJsonSafe(ACTIVE_TRADES_FILE, []); }
-function saveActiveTrades(trades) { writeJsonSafe(ACTIVE_TRADES_FILE, trades); }
-function getTradeJournal() { return readJsonSafe(TRADE_JOURNAL_FILE, []); }
-function saveTradeJournal(journal) { writeJsonSafe(TRADE_JOURNAL_FILE, journal); }
-
-function calcEMA(closes, period) {
-  if (!closes || closes.length < period) return 0;
-  const k = 2 / (period + 1);
-  let ema = closes.slice(0, period).reduce((a, b) => a + b, 0) / period;
-  for (let i = period; i < closes.length; i++) ema = closes[i] * k + ema * (1 - k);
-  return ema;
+function getState() {
+  return readJson(STATE_FILE, {
+    killSwitchAlertedDate: null, lastScanAt: null, lastScanSummary: "Not scanned yet",
+    btcRegime: { state: "UNKNOWN", price: 0, change24h: 0 }, autoScan: true,
+    dataSource: "NONE", topPairsCount: 0,
+  });
 }
-
-function calcATR(candles, period = 14) {
-  if (!candles || candles.length < period + 1) return 0;
-  const trs = [];
-  for (let i = 1; i < candles.length; i++) {
-    const h = candles[i].high, l = candles[i].low, pc = candles[i - 1].close;
-    trs.push(Math.max(h - l, Math.abs(h - pc), Math.abs(l - pc)));
-  }
-  const recent = trs.slice(-period);
-  return recent.reduce((a, b) => a + b, 0) / recent.length;
+function saveState(patch) {
+  const next = { ...getState(), ...patch };
+  writeJson(STATE_FILE, next);
+  return next;
 }
-
-function getUtcDateStr(d = new Date()) { return d.toISOString().split('T')[0]; }
-function getTradingSession(d = new Date()) {
-  const h = d.getUTCHours();
-  if (h >= 0 && h < 8) return 'Asia';
-  if (h >= 8 && h < 13) return 'London';
-  if (h >= 13 && h < 22) return 'New_York';
-  return 'Asia';
+function utcDateKey(ts = Date.now()) { return new Date(ts).toISOString().slice(0, 10); }
+function normalizeJid(raw) {
+  if (!raw) return "";
+  const str = String(raw).trim();
+  if (str.endsWith("@lid")) return str;
+  const digits = str.split("@")[0].split(":")[0].replace(/\D/g, "");
+  return digits ? `${digits}@s.whatsapp.net` : "";
 }
-
-function formatPrice(p) {
-  const num = Number(p);
-  if (!num || isNaN(num)) return '0';
-  if (num >= 1000) return num.toFixed(2);
-  if (num >= 1) return num.toFixed(4);
-  return num.toFixed(6);
-}
-
-function calculatePositionSizing(balance, riskPercent, entry, sl) {
-  const safeBalance = Math.max(1, Number(balance) || 1000);
-  const safeRiskPct = Math.max(0.1, Number(riskPercent) || 1.0);
-  const riskAmount = safeBalance * (safeRiskPct / 100);
-  const slDistancePercent = Math.abs(entry - sl) / entry;
-  if (!slDistancePercent || slDistancePercent <= 0) {
-    return { riskAmount, positionSizeUSD: 0, units: 0, requiredLeverage: 1, capped: false };
-  }
-  let positionSizeUSD = riskAmount / slDistancePercent;
-  let requiredLeverage = Math.max(1, Math.ceil(positionSizeUSD / safeBalance));
-  let capped = false;
-  if (requiredLeverage > MAX_SAFE_LEVERAGE) {
-    requiredLeverage = MAX_SAFE_LEVERAGE;
-    positionSizeUSD = safeBalance * MAX_SAFE_LEVERAGE;
-    capped = true;
-  }
-  return { riskAmount, positionSizeUSD, units: positionSizeUSD / entry, requiredLeverage, capped };
-}
-
 function getLiveSock() {
   try {
-    const s = typeof sockGetter === 'function' ? sockGetter() : sockGetter;
-    if (!s) return null;
-    return s.sock ? s.sock : s;
-  } catch (err) {
-    console.error('[WA_ALERT_FAIL] getLiveSock error:', err.message);
-    return null;
-  }
-}
-
-function normalizeJid(raw) {
-  if (!raw || typeof raw !== 'string') return null;
-  const cleaned = raw.trim().replace(/\s+/g, '').replace(/^\+/, '');
-  if (!cleaned) return null;
-  if (cleaned.includes('@')) return cleaned.replace(/:\d+@/, '@');
-  return `${cleaned}@s.whatsapp.net`;
-}
-
-function resolveOwnerJid(sock) {
-  const fromConfig = normalizeJid(configuredOwnerJid);
-  if (fromConfig) return fromConfig;
-  const fromUser = sock?.user?.id ? `${sock.user.id.split(':')[0]}@s.whatsapp.net` : null;
-  return normalizeJid(fromUser);
+    if (typeof sockGetter === "function") {
+      const live = sockGetter();
+      if (live && typeof live.sendMessage === "function") return live;
+    }
+  } catch {}
+  return directSock && typeof directSock.sendMessage === "function" ? directSock : null;
 }
 
 async function notifyOwner(text) {
   try {
-    const sock = getLiveSock();
-    if (!sock || typeof sock.sendMessage !== 'function') {
-      console.error('[WA_ALERT_FAIL] Active Baileys sock is unavailable.');
-      return { ok: false, error: 'WhatsApp socket unavailable' };
+    const s = getLiveSock();
+    if (!s) {
+      console.error("[WA_ALERT_FAIL] No live WhatsApp socket");
+      return { ok: false, error: "No live WhatsApp socket" };
     }
-    const targetJid = resolveOwnerJid(sock);
-    if (!targetJid) {
-      console.error('[WA_ALERT_FAIL] Could not resolve valid ownerJid.');
-      return { ok: false, error: 'Invalid ownerJid' };
+    const cleanText = typeof text === "string" ? text.trim() : String(text?.text || "").trim();
+    if (!cleanText) return { ok: false, error: "Empty alert text" };
+
+    const candidates = [];
+    for (const raw of [configuredOwnerJid, s.user?.id, s.user?.lid]) {
+      const j = raw && String(raw).endsWith("@lid") ? raw : normalizeJid(raw);
+      if (j && !candidates.includes(j)) candidates.push(j);
     }
-    await sock.sendMessage(targetJid, { text });
-    console.log(`📤 [WA_ALERT_OK] Sent to ${targetJid}`);
-    return { ok: true, targetJid };
+    if (!candidates.length) {
+      console.error("[WA_ALERT_FAIL] Unable to resolve ownerJid. sock.user =", s.user);
+      return { ok: false, error: "ownerJid unresolved" };
+    }
+    let lastErr = null;
+    for (const target of candidates) {
+      try {
+        await s.sendMessage(target, { text: cleanText });
+        console.log("[WA_ALERT_OK]", target);
+        return { ok: true, jid: target };
+      } catch (err) {
+        lastErr = err;
+        console.error("[WA_ALERT_FAIL]", target, err?.message || err, err?.output?.statusCode || "");
+      }
+    }
+    return { ok: false, error: lastErr?.message || "Send failed" };
   } catch (err) {
-    console.error('[WA_ALERT_FAIL]', err?.message || err);
-    return { ok: false, error: err?.message || String(err) };
+    console.error("[WA_ALERT_FAIL]", err?.message || err);
+    return { ok: false, error: err?.message || "Unexpected error" };
   }
 }
 
-function isValidCryptoPerp(symbol) {
-  if (!symbol || typeof symbol !== 'string') return false;
-  if (!symbol.endsWith('USDT')) return false;
-  if (symbol.includes('-') || symbol.includes('_')) return false;
+export function isValidCryptoPerp(symbol, turnover24h = 0) {
+  if (!symbol || typeof symbol !== "string" || !symbol.endsWith("USDT")) return false;
   const base = symbol.slice(0, -4).toUpperCase();
-  if (!base || base.length < 2) return false;
-  if (EXCLUDED_BASE_ASSETS.has(base)) return false;
-  if (/(UP|DOWN|BULL|BEAR|3L|3S|5L|5S)$/.test(base)) return false;
-  return true;
+  if (!/^[A-Z0-9]{2,12}$/.test(base) || BLOCKED_BASES.has(base)) return false;
+  if (/(3L|3S|5L|5S|UP|DOWN|BULL|BEAR)$/.test(base)) return false;
+  return Number(turnover24h) >= MIN_TURNOVER_USD;
 }
 
-async function fetchTopLiquidSymbols(limit = 25) {
-  try {
-    const res = await axios.get(`${BYBIT_BASE}/tickers?category=linear`, { timeout: 10000 });
-    const list = res.data?.result?.list || [];
-    if (list.length > 0) {
-      const filtered = list
-        .filter(t => isValidCryptoPerp(t.symbol) && parseFloat(t.turnover24h || 0) >= 10000000 && parseFloat(t.lastPrice || 0) > 0)
-        .sort((a, b) => parseFloat(b.turnover24h || 0) - parseFloat(a.turnover24h || 0))
-        .slice(0, limit)
-        .map(t => ({
-          symbol: t.symbol,
-          lastPrice: parseFloat(t.lastPrice),
-          fundingRate: parseFloat(t.fundingRate || 0),
-          turnover24h: parseFloat(t.turnover24h || 0),
-          source: 'bybit'
-        }));
-      if (filtered.length > 0) return filtered;
-    }
-  } catch (err) {
-    console.error('[TradingPlugin] Bybit tickers failed, trying Binance:', err.message);
-  }
-
-  try {
-    const res = await axios.get(`${BINANCE_BASE}/fapi/v1/ticker/24hr`, { timeout: 10000 });
-    const list = Array.isArray(res.data) ? res.data : [];
-    return list
-      .filter(t => isValidCryptoPerp(t.symbol) && parseFloat(t.quoteVolume || 0) >= 10000000 && parseFloat(t.lastPrice || 0) > 0)
-      .sort((a, b) => parseFloat(b.quoteVolume || 0) - parseFloat(a.quoteVolume || 0))
-      .slice(0, limit)
-      .map(t => ({
-        symbol: t.symbol,
-        lastPrice: parseFloat(t.lastPrice),
-        fundingRate: 0,
-        turnover24h: parseFloat(t.quoteVolume || 0),
-        source: 'binance'
-      }));
-  } catch (err) {
-    console.error('[TradingPlugin] Binance tickers failed:', err.message);
-    return [];
-  }
+export function calculatePositionSizing({ balance, riskPercent, maxLeverage = MAX_SAFE_LEVERAGE, entry, sl }) {
+  const safeBal = Math.max(1, Number(balance) || 100);
+  const safeRiskPct = Math.max(0.1, Number(riskPercent) || 1.0);
+  const riskAmount = safeBal * (safeRiskPct / 100);
+  const slDistancePercent = Math.abs(entry - sl) / entry;
+  if (!Number.isFinite(slDistancePercent) || slDistancePercent <= 0.0005) return null;
+  const rawPos = riskAmount / slDistancePercent;
+  const maxNotional = safeBal * maxLeverage;
+  const leverageCapped = rawPos > maxNotional;
+  const positionSizeUSD = leverageCapped ? maxNotional : rawPos;
+  const requiredLeverage = Math.max(1, Math.min(maxLeverage, Math.ceil(positionSizeUSD / safeBal)));
+  return {
+    riskAmount: Number((positionSizeUSD * slDistancePercent).toFixed(2)),
+    slDistancePercent: Number((slDistancePercent * 100).toFixed(2)),
+    positionSizeUSD: Number(positionSizeUSD.toFixed(2)),
+    requiredLeverage,
+    leverageCapped,
+    highRiskWarning: safeRiskPct > 2.0,
+  };
 }
 
-async function fetchKlines(symbol, intervalBybit, intervalBinance, limit = 60) {
-  try {
-    const res = await axios.get(`${BYBIT_BASE}/kline`, {
-      params: { category: 'linear', symbol, interval: intervalBybit, limit },
-      timeout: 8000
-    });
-    const list = res.data?.result?.list || [];
-    if (list.length > 0) {
-      return list.reverse().map(c => ({
-        time: parseInt(c[0], 10),
-        open: parseFloat(c[1]),
-        high: parseFloat(c[2]),
-        low: parseFloat(c[3]),
-        close: parseFloat(c[4]),
-        volume: parseFloat(c[5])
-      }));
-    }
-  } catch (_) {}
-
-  try {
-    const res = await axios.get(`${BINANCE_BASE}/fapi/v1/klines`, {
-      params: { symbol, interval: intervalBinance, limit },
-      timeout: 8000
-    });
-    const list = Array.isArray(res.data) ? res.data : [];
-    return list.map(c => ({
-      time: parseInt(c[0], 10),
-      open: parseFloat(c[1]),
-      high: parseFloat(c[2]),
-      low: parseFloat(c[3]),
-      close: parseFloat(c[4]),
-      volume: parseFloat(c[5])
-    }));
-  } catch (err) {
-    console.error(`[TradingPlugin] Klines error (${symbol}):`, err.message);
-    return [];
-  }
+function fmtPrice(p) {
+  const n = Number(p);
+  if (!Number.isFinite(n)) return "0.00";
+  return n >= 1000 ? n.toFixed(2) : n >= 1 ? n.toFixed(4) : n.toFixed(6);
 }
 
-async function fetchLivePrice(symbol) {
-  try {
-    const res = await axios.get(`${BYBIT_BASE}/tickers`, {
-      params: { category: 'linear', symbol },
-      timeout: 6000
-    });
-    const p = parseFloat(res.data?.result?.list?.[0]?.lastPrice);
-    if (!isNaN(p) && p > 0) return p;
-  } catch (_) {}
-
-  try {
-    const res = await axios.get(`${BINANCE_BASE}/fapi/v1/ticker/price`, {
-      params: { symbol },
-      timeout: 6000
-    });
-    const p = parseFloat(res.data?.price);
-    if (!isNaN(p) && p > 0) return p;
-  } catch (_) {}
-
-  return null;
-}
-
-async function fetchRecentCandleExtremes(symbol, sinceMs) {
-  const klines = await fetchKlines(symbol, '5', '5m', 30);
-  if (klines.length === 0) return null;
-  const relevant = sinceMs ? klines.filter(k => k.time + 5 * 60000 >= sinceMs) : klines.slice(-3);
-  const pool = relevant.length > 0 ? relevant : klines.slice(-2);
-  let high = -Infinity, low = Infinity;
-  for (const c of pool) {
-    if (c.high > high) high = c.high;
-    if (c.low < low) low = c.low;
-  }
-  return { high, low, lastClose: pool[pool.length - 1].close };
-}
-
-async function fetchOrderFlowData(symbol) {
-  let oiChangePct = 0, cvdDelta = 0;
-  try {
-    const oiRes = await axios.get(`${BYBIT_BASE}/open-interest`, {
-      params: { category: 'linear', symbol, intervalTime: '1h', limit: 6 },
-      timeout: 7000
-    });
-    const oiList = oiRes.data?.result?.list || [];
-    if (oiList.length >= 2) {
-      const latestOi = parseFloat(oiList[0].openInterest), prevOi = parseFloat(oiList[1].openInterest);
-      if (prevOi > 0) oiChangePct = ((latestOi - prevOi) / prevOi) * 100;
-    }
-    const trRes = await axios.get(`${BYBIT_BASE}/recent-trade`, {
-      params: { category: 'linear', symbol, limit: 100 },
-      timeout: 7000
-    });
-    for (const t of (trRes.data?.result?.list || [])) {
-      const qty = parseFloat(t.size || 0) * parseFloat(t.price || 0);
-      cvdDelta += t.side === 'Buy' ? qty : -qty;
-    }
-    return { oiChangePct, cvdDelta };
-  } catch (_) {}
-
-  try {
-    const oiRes = await axios.get(`${BINANCE_BASE}/futures/data/openInterestHist`, {
-      params: { symbol, period: '1h', limit: 6 },
-      timeout: 7000
-    });
-    const oiList = Array.isArray(oiRes.data) ? oiRes.data : [];
-    if (oiList.length >= 2) {
-      const latestOi = parseFloat(oiList[oiList.length - 1].sumOpenInterest);
-      const prevOi = parseFloat(oiList[oiList.length - 2].sumOpenInterest);
-      if (prevOi > 0) oiChangePct = ((latestOi - prevOi) / prevOi) * 100;
-    }
-    const trRes = await axios.get(`${BINANCE_BASE}/fapi/v1/aggTrades`, {
-      params: { symbol, limit: 100 },
-      timeout: 7000
-    });
-    for (const t of (Array.isArray(trRes.data) ? trRes.data : [])) {
-      const qty = parseFloat(t.q || 0) * parseFloat(t.p || 0);
-      cvdDelta += t.m ? -qty : qty;
-    }
-  } catch (_) {}
-  return { oiChangePct, cvdDelta };
-}
-
-async function updateBtcRegime() {
-  try {
-    const klines = await fetchKlines('BTCUSDT', '240', '4h', 60);
-    if (klines.length < 52) return btcRegimeCache;
-    const closes = klines.map(k => k.close);
-    const price = closes[closes.length - 1];
-    const ema20 = calcEMA(closes, 20), ema50 = calcEMA(closes, 50);
-    const diffPct = Math.abs(ema20 - ema50) / ema50 * 100;
-    let state = 'CHOPPY_RANGE', bias = 'NEUTRAL';
-    if (diffPct >= 0.45) {
-      if (price > ema20 && ema20 > ema50) { state = 'BULLISH_TREND'; bias = 'LONG_FAVORED'; }
-      else if (price < ema20 && ema20 < ema50) { state = 'BEARISH_TREND'; bias = 'SHORT_FAVORED'; }
-    }
-    btcRegimeCache = { state, bias, price, ema20, ema50, updatedAt: new Date().toISOString() };
-  } catch (err) {
-    console.error('[TradingPlugin] BTC Regime update failed:', err.message);
-  }
-  return btcRegimeCache;
-}
-
-async function checkEconomicNews() {
-  try {
-    const res = await axios.get(NEWS_CALENDAR_URL, { timeout: 10000 });
-    const events = Array.isArray(res.data) ? res.data : [];
-    const now = Date.now();
-    const usdHigh = events
-      .filter(e => e.country === 'USD' && e.impact === 'High' && e.date)
-      .map(e => ({ title: e.title, dateMs: new Date(e.date).getTime(), dateStr: e.date }))
-      .filter(e => !isNaN(e.dateMs));
-
-    let activeEvent = null;
-    for (const ev of usdHigh) {
-      const diffMins = (ev.dateMs - now) / 60000;
-      if (Math.abs(diffMins) <= 30) { activeEvent = { ...ev, minutesDiff: Math.round(diffMins) }; break; }
-    }
-    autoNewsState = {
-      active: Boolean(activeEvent),
-      activeEvent,
-      upcomingUsdHigh: usdHigh.filter(e => e.dateMs >= now - 30 * 60000).sort((a, b) => a.dateMs - b.dateMs).slice(0, 5),
-      lastChecked: new Date().toISOString()
-    };
-  } catch (err) {
-    console.error('[TradingPlugin] News calendar check failed:', err.message);
-  }
-  return autoNewsState;
-}
-
-function isNewsLocked(cfg) {
-  if (cfg.newsLock) return { locked: true, reason: 'Manual News Lock ON (/newslock off to resume)' };
-  if (cfg.autoNewsLock !== false && autoNewsState.active && autoNewsState.activeEvent) {
-    return { locked: true, reason: `Auto News Lock: ${autoNewsState.activeEvent.title} (${autoNewsState.activeEvent.minutesDiff}m)` };
-  }
-  return { locked: false, reason: null };
-}
-
-function getKillSwitchStatus() {
-  const journal = getTradeJournal();
-  const today = getUtcDateStr();
-  const todayTrades = journal.filter(t => (t.date || '').startsWith(today));
-  let dailyNetR = 0, consecutiveLosses = 0;
+export function getDailyStats() {
+  const journal = readJson(JOURNAL_FILE, []);
+  const today = utcDateKey();
+  const todayTrades = journal.filter((t) => (t.closedAt || t.date || "").startsWith(today));
+  let netR = 0, consecutiveLosses = 0, wins = 0, losses = 0;
   for (const t of todayTrades) {
-    dailyNetR += parseFloat(t.realized_r || 0);
-    if (t.outcome === 'LOSS') consecutiveLosses += 1;
-    else if (t.outcome === 'WIN' || t.outcome === 'BREAKEVEN_WIN') consecutiveLosses = 0;
+    const r = Number(t.realizedR ?? t.rResult ?? 0);
+    netR += r;
+    if (r > 0) { wins++; consecutiveLosses = 0; }
+    else if (r < 0) { losses++; consecutiveLosses++; }
   }
-  const locked = dailyNetR <= -2.0 || consecutiveLosses >= 2;
-  return { locked, dailyNetR, consecutiveLosses, todayCount: todayTrades.length, utcDate: today };
+  const locked = netR <= -2.0 || consecutiveLosses >= 2;
+  return {
+    date: today, count: todayTrades.length, wins, losses,
+    netR: Number(netR.toFixed(2)), consecutiveLosses, locked,
+    reason: netR <= -2.0 ? `Net R ${netR.toFixed(2)}R <= -2.0R` : consecutiveLosses >= 2 ? `${consecutiveLosses} consecutive losses` : "CLEAR",
+  };
 }
 
 async function enforceKillSwitchIfNeeded() {
-  const ks = getKillSwitchStatus();
-  if (!ks.locked) return ks;
-  const cfg = getRiskConfig();
-  const needsAlert = cfg.killSwitchAlertedDate !== ks.utcDate;
-  if (cfg.autoScan || cfg.killSwitchLockedDate !== ks.utcDate) {
-    cfg.autoScan = false;
-    cfg.killSwitchLockedDate = ks.utcDate;
-    saveRiskConfig(cfg);
-    if (autoScanTimer) { clearInterval(autoScanTimer); autoScanTimer = null; }
+  const stats = getDailyStats();
+  if (!stats.locked) return false;
+  const st = getState();
+  if (st.killSwitchAlertedDate !== stats.date) {
+    saveState({ killSwitchAlertedDate: stats.date });
+    await notifyOwner(`🛑 *DAILY KILL-SWITCH ACTIVATED*\nReason: ${stats.reason}\nToday (${stats.date} UTC): ${stats.netR}R | ${stats.wins}W/${stats.losses}L\nAuto-scanner paused until tomorrow 00:00 UTC.`);
   }
-  if (needsAlert) {
-    cfg.killSwitchAlertedDate = ks.utcDate;
-    saveRiskConfig(cfg);
-    await notifyOwner(
-      `🛑 *DAILY KILL-SWITCH ACTIVATED* (${ks.dailyNetR.toFixed(2)}R / ${ks.consecutiveLosses} Consecutive Losses).\n` +
-      `Auto-scanner paused until tomorrow (00:00 UTC).`
-    );
-  }
-  return ks;
+  return true;
 }
 
-function getOverallStats() {
-  const journal = getTradeJournal();
-  const total = journal.length;
-  const wins = journal.filter(t => t.outcome === 'WIN' || t.outcome === 'BREAKEVEN_WIN').length;
-  const losses = journal.filter(t => t.outcome === 'LOSS').length;
-  const netR = journal.reduce((sum, t) => sum + parseFloat(t.realized_r || 0), 0);
-  const winRate = total > 0 ? ((wins / total) * 100).toFixed(1) : '0.0';
-  return { total, wins, losses, netR, winRate };
+async function fetchTopTickers() {
+  try {
+    const res = await axios.get(`${BYBIT_BASE}/v5/market/tickers?category=linear`, { timeout: 10000 });
+    const list = (res.data?.result?.list || [])
+      .filter((t) => isValidCryptoPerp(t.symbol, t.turnover24h))
+      .map((t) => ({ symbol: t.symbol, price: Number(t.lastPrice), turnover24h: Number(t.turnover24h), change24h: Number(t.price24hPcnt || 0) * 100, fundingRate: Number(t.fundingRate || 0) * 100, source: "BYBIT" }))
+      .filter((t) => Number.isFinite(t.price) && t.price > 0)
+      .sort((a, b) => b.turnover24h - a.turnover24h).slice(0, 25);
+    if (list.length >= 5) return list;
+  } catch (err) { console.error("[BYBIT_TICKERS_FAIL]", err.message); }
+
+  try {
+    const res = await axios.get(`${BINANCE_BASE}/fapi/v1/ticker/24hr`, { timeout: 10000 });
+    const list = (Array.isArray(res.data) ? res.data : [])
+      .filter((t) => isValidCryptoPerp(t.symbol, t.quoteVolume))
+      .map((t) => ({ symbol: t.symbol, price: Number(t.lastPrice), turnover24h: Number(t.quoteVolume), change24h: Number(t.priceChangePercent || 0), fundingRate: 0, source: "BINANCE" }))
+      .filter((t) => Number.isFinite(t.price) && t.price > 0)
+      .sort((a, b) => b.turnover24h - a.turnover24h).slice(0, 25);
+    if (list.length >= 5) return list;
+  } catch (err) { console.error("[BINANCE_TICKERS_FAIL]", err.message); }
+  return [];
 }
 
-function detect4HCrtSweep(klines4h) {
-  if (!klines4h || klines4h.length < 4) return null;
-  const pairs = [
-    { prev: klines4h[klines4h.length - 3], curr: klines4h[klines4h.length - 2], label: 'Closed 4H' },
-    { prev: klines4h[klines4h.length - 2], curr: klines4h[klines4h.length - 1], label: 'Live 4H' }
-  ];
-  for (const { prev, curr, label } of pairs) {
-    if (curr.high > prev.high && curr.close < prev.high) {
-      return { direction: 'SHORT', sweepHigh: curr.high, sweepLow: curr.low, setupLabel: `${label} CRT Bearish Sweep` };
+async function fetchKlines(symbol, interval = "5", limit = 120) {
+  const bMap = { "5": "5m", "15": "15m", "240": "4h" };
+  try {
+    const res = await axios.get(`${BYBIT_BASE}/v5/market/kline`, { params: { category: "linear", symbol, interval, limit }, timeout: 8000 });
+    const list = res.data?.result?.list || [];
+    if (list.length) return list.map((k) => ({ time: Math.floor(Number(k[0]) / 1000), open: Number(k[1]), high: Number(k[2]), low: Number(k[3]), close: Number(k[4]), volume: Number(k[5]) })).reverse();
+  } catch {}
+  try {
+    const res = await axios.get(`${BINANCE_BASE}/fapi/v1/klines`, { params: { symbol, interval: bMap[interval] || "5m", limit }, timeout: 8000 });
+    return (Array.isArray(res.data) ? res.data : []).map((k) => ({ time: Math.floor(Number(k[0]) / 1000), open: Number(k[1]), high: Number(k[2]), low: Number(k[3]), close: Number(k[4]), volume: Number(k[5]) }));
+  } catch { return []; }
+}
+
+async function fetchRecentTradesCVD(symbol) {
+  try {
+    const res = await axios.get(`${BYBIT_BASE}/v5/market/recent-trade`, { params: { category: "linear", symbol, limit: 200 }, timeout: 7000 });
+    let cvd = 0;
+    for (const tr of res.data?.result?.list || []) cvd += tr.side === "Buy" ? Number(tr.price) * Number(tr.size) : -(Number(tr.price) * Number(tr.size));
+    return Number(cvd.toFixed(0));
+  } catch { return 0; }
+}
+
+async function fetchOpenInterestDelta(symbol) {
+  try {
+    const res = await axios.get(`${BYBIT_BASE}/v5/market/open-interest`, { params: { category: "linear", symbol, intervalTime: "5min", limit: 3 }, timeout: 7000 });
+    const list = res.data?.result?.list || [];
+    if (list.length >= 2 && Number(list[1].openInterest) > 0) {
+      return Number((((Number(list[0].openInterest) - Number(list[1].openInterest)) / Number(list[1].openInterest)) * 100).toFixed(2));
     }
-    if (curr.low < prev.low && curr.close > prev.low) {
-      return { direction: 'LONG', sweepHigh: curr.high, sweepLow: curr.low, setupLabel: `${label} CRT Bullish Sweep` };
+  } catch {}
+  return 0;
+}
+
+function detect4HCRT(c4h) {
+  if (c4h.length < 4) return null;
+  const prev = c4h[c4h.length - 3], swept = c4h[c4h.length - 2];
+  if (swept.high > prev.high && swept.close < prev.high) return { direction: "SHORT", reason: `Closed 4H CRT Bearish Sweep (${fmtPrice(prev.high)})` };
+  if (swept.low < prev.low && swept.close > prev.low) return { direction: "LONG", reason: `Closed 4H CRT Bullish Sweep (${fmtPrice(prev.low)})` };
+  return null;
+}
+
+function detect5mSniperFVG(c5m, direction) {
+  if (c5m.length < 15) return null;
+  for (let i = c5m.length - 2; i >= c5m.length - 12; i--) {
+    const c1 = c5m[i - 2], c2 = c5m[i - 1], c3 = c5m[i];
+    if (!c1 || !c2 || !c3) continue;
+    if (direction === "SHORT" && c3.high < c1.low && c2.close < c2.open) {
+      const entry = c3.high, sl = Math.max(c1.high, c2.high) * 1.0015, risk = sl - entry;
+      if (risk > 0 && risk / entry <= 0.03) return { entry: +entry.toFixed(6), sl: +sl.toFixed(6), tp1: +(entry - risk * 1.5).toFixed(6), tp2: +(entry - risk * 2.5).toFixed(6), entryCandleTime: c3.time, reason: "5m MSS + Unmitigated Bearish FVG" };
+    }
+    if (direction === "LONG" && c3.low > c1.high && c2.close > c2.open) {
+      const entry = c3.low, sl = Math.min(c1.low, c2.low) * 0.9985, risk = entry - sl;
+      if (risk > 0 && risk / entry <= 0.03) return { entry: +entry.toFixed(6), sl: +sl.toFixed(6), tp1: +(entry + risk * 1.5).toFixed(6), tp2: +(entry + risk * 2.5).toFixed(6), entryCandleTime: c3.time, reason: "5m MSS + Unmitigated Bullish FVG" };
     }
   }
   return null;
 }
 
-function detectLtfSniperTrigger(klines15m, klines5m, direction) {
-  if (!klines15m || klines15m.length < 20 || !klines5m || klines5m.length < 15) return null;
-  const atr15m = calcATR(klines15m, 14);
-  if (!atr15m || atr15m <= 0) return null;
-  const candles = klines5m.slice(-20);
-  const lastPrice = candles[candles.length - 1].close;
-
-  if (direction === 'SHORT') {
-    const swingLow = Math.min(...candles.slice(0, -3).map(c => c.low).slice(-8));
-    if (!candles.slice(-4).some(c => c.close < swingLow)) return null;
-    for (let i = candles.length - 1; i >= 2; i--) {
-      const c1 = candles[i - 2], c3 = candles[i];
-      if (c1.low > c3.high) {
-        const fvgTop = c1.low, fvgBottom = c3.high;
-        if (!candles.slice(i + 1).some(c => c.close > fvgTop) && lastPrice <= fvgTop * 1.01) {
-          return {
-            entry: (fvgTop + fvgBottom) / 2, fvgTop, fvgBottom,
-            swingPoint: Math.max(...candles.slice(-12).map(c => c.high)),
-            atr15m, entryCandleTime: c3.time,
-            triggerLabel: '5m MSS + Unmitigated Bearish FVG'
-          };
-        }
-      }
-    }
-  } else {
-    const swingHigh = Math.max(...candles.slice(0, -3).map(c => c.high).slice(-8));
-    if (!candles.slice(-4).some(c => c.close > swingHigh)) return null;
-    for (let i = candles.length - 1; i >= 2; i--) {
-      const c1 = candles[i - 2], c3 = candles[i];
-      if (c1.high < c3.low) {
-        const fvgBottom = c1.high, fvgTop = c3.low;
-        if (!candles.slice(i + 1).some(c => c.close < fvgBottom) && lastPrice >= fvgBottom * 0.99) {
-          return {
-            entry: (fvgTop + fvgBottom) / 2, fvgTop, fvgBottom,
-            swingPoint: Math.min(...candles.slice(-12).map(c => c.low)),
-            atr15m, entryCandleTime: c3.time,
-            triggerLabel: '5m MSS + Unmitigated Bullish FVG'
-          };
-        }
-      }
-    }
-  }
-  return null;
-}
-
-export async function runInstitutionalScan(manual = false) {
-  if (isScanning) return { status: 'busy', message: '⏳ Scan එකක් දැනටමත් ක්‍රියාත්මක වෙමින් පවතී.' };
+export async function runMarketScan(manual = false) {
+  if (isScanning) return { ok: false, message: "Scan already running" };
   isScanning = true;
   try {
-    const ks = await enforceKillSwitchIfNeeded();
-    if (ks.locked) {
-      return {
-        status: 'locked',
-        message: `🛑 Daily Kill-Switch ACTIVE (${ks.dailyNetR.toFixed(2)}R / ${ks.consecutiveLosses} consecutive losses today). Scanning locked until 00:00 UTC.`
+    const locked = await enforceKillSwitchIfNeeded();
+    const tickers = await fetchTopTickers();
+    if (!tickers.length) {
+      saveState({ lastScanAt: new Date().toISOString(), lastScanSummary: "Market API failed (skipped)", dataSource: "ERROR" });
+      return { ok: false, message: "Live market APIs unavailable" };
+    }
+    const btc = tickers.find((t) => t.symbol === "BTCUSDT");
+    if (btc) saveState({ btcRegime: { state: btc.change24h >= 1 ? "BULLISH" : btc.change24h <= -1 ? "BEARISH" : "RANGE", price: btc.price, change24h: +btc.change24h.toFixed(2) } });
+    saveState({ lastScanAt: new Date().toISOString(), dataSource: tickers[0].source, topPairsCount: tickers.length });
+
+    if (locked) {
+      saveState({ lastScanSummary: "LOCKED by Daily Kill-Switch" });
+      return { ok: false, message: "Daily Kill-Switch LOCKED — no new trades opened" };
+    }
+    const active = readJson(ACTIVE_FILE, []);
+    if (active.length >= MAX_CONCURRENT_TRADES) {
+      saveState({ lastScanSummary: `Max trades active (${active.length}/${MAX_CONCURRENT_TRADES})` });
+      return { ok: true, message: `Max concurrent trades active (${active.length}/${MAX_CONCURRENT_TRADES})` };
+    }
+    const riskCfg = getRiskConfig();
+    let opened = 0;
+    for (const tk of tickers.slice(0, 15)) {
+      if (active.length >= MAX_CONCURRENT_TRADES) break;
+      if (active.some((a) => a.symbol === tk.symbol)) continue;
+      const crt = detect4HCRT(await fetchKlines(tk.symbol, "240", 10));
+      if (!crt || active.some((a) => a.direction === crt.direction)) continue;
+      const sniper = detect5mSniperFVG(await fetchKlines(tk.symbol, "5", 30), crt.direction);
+      if (!sniper) continue;
+      const sizing = calculatePositionSizing({ balance: riskCfg.balance, riskPercent: riskCfg.riskPercent, maxLeverage: riskCfg.maxLeverage, entry: sniper.entry, sl: sniper.sl });
+      if (!sizing) continue;
+      const oi = await fetchOpenInterestDelta(tk.symbol);
+      const cvd = await fetchRecentTradesCVD(tk.symbol);
+      const inZone = crt.direction === "SHORT" ? tk.price >= sniper.entry : tk.price <= sniper.entry;
+      const trade = {
+        id: `${tk.symbol}-${Date.now()}`, symbol: tk.symbol, direction: crt.direction,
+        status: inZone ? "ACTIVE" : "PENDING", entry: sniper.entry, sl: sniper.sl, activeSL: sniper.sl,
+        tp1: sniper.tp1, tp2: sniper.tp2, entryCandleTime: sniper.entryCandleTime, openedAt: new Date().toISOString(),
+        crtReason: crt.reason, ofReason: `OI ${oi >= 0 ? "+" : ""}${oi}% | CVD $${cvd} | FR ${tk.fundingRate.toFixed(4)}%`,
+        ltfReason: sniper.reason, ...sizing, source: tk.source,
       };
+      active.push(trade);
+      writeJson(ACTIVE_FILE, active);
+      opened++;
+      await notifyOwner(`🚨 *A+ ${trade.direction}: ${trade.symbol}* (${trade.status})\nEntry: ${fmtPrice(trade.entry)} | SL: ${fmtPrice(trade.sl)}\nTP1: ${fmtPrice(trade.tp1)} | TP2: ${fmtPrice(trade.tp2)}\nSize: $${trade.positionSizeUSD} (${trade.requiredLeverage}x${trade.leverageCapped ? " MAX" : ""})\n1. ${trade.crtReason}\n2. ${trade.ofReason}\n3. ${trade.ltfReason}`);
     }
-    const cfg = getRiskConfig();
-    await checkEconomicNews();
-    const newsLock = isNewsLocked(cfg);
-    if (newsLock.locked) return { status: 'news_locked', message: `📰 *News Lock Active:* ${newsLock.reason}` };
-
-    const activeTrades = getActiveTrades();
-    if (activeTrades.length >= MAX_CONCURRENT_TRADES) {
-      return { status: 'max_trades', message: `⚠️ Max concurrent active trades (${MAX_CONCURRENT_TRADES}) reached.` };
-    }
-
-    const btcRegime = await updateBtcRegime();
-    const topCoins = await fetchTopLiquidSymbols(25);
-    if (topCoins.length === 0) return { status: 'error', message: '⚠️ Bybit/Binance Futures API unavailable. Skipping cycle.' };
-
-    const activeSymbols = new Set(activeTrades.map(t => t.pair));
-    const signals = [];
-
-    for (const coin of topCoins) {
-      if (activeTrades.length >= MAX_CONCURRENT_TRADES) break;
-      if (activeSymbols.has(coin.symbol)) continue;
-
-      const klines4h = await fetchKlines(coin.symbol, '240', '4h', 10);
-      const crt = detect4HCrtSweep(klines4h);
-      if (!crt) continue;
-
-      if (activeTrades.some(t => t.direction === crt.direction)) continue;
-
-      if (cfg.btcRegimeFilter !== false) {
-        if (btcRegime.state === 'BEARISH_TREND' && crt.direction === 'LONG') continue;
-        if (btcRegime.state === 'BULLISH_TREND' && crt.direction === 'SHORT') continue;
-      }
-
-      const of = await fetchOrderFlowData(coin.symbol);
-      const okOf = crt.direction === 'SHORT'
-        ? (of.oiChangePct < 0 || of.cvdDelta < 0)
-        : (of.oiChangePct < 0 || of.cvdDelta > 0);
-      if (!okOf) continue;
-
-      const [k15m, k5m] = await Promise.all([
-        fetchKlines(coin.symbol, '15', '15m', 30),
-        fetchKlines(coin.symbol, '5', '5m', 30)
-      ]);
-      const ltf = detectLtfSniperTrigger(k15m, k5m, crt.direction);
-      if (!ltf) continue;
-
-      const slBuffer = 0.5 * ltf.atr15m;
-      const sl = crt.direction === 'SHORT'
-        ? Math.max(crt.sweepHigh, ltf.swingPoint) + slBuffer
-        : Math.min(crt.sweepLow, ltf.swingPoint) - slBuffer;
-      const riskDist = Math.abs(ltf.entry - sl);
-      if (riskDist <= 0) continue;
-
-      const tp1 = crt.direction === 'SHORT' ? ltf.entry - riskDist * 1.5 : ltf.entry + riskDist * 1.5;
-      const tp2 = crt.direction === 'SHORT' ? ltf.entry - riskDist * 2.5 : ltf.entry + riskDist * 2.5;
-      const sizing = calculatePositionSizing(cfg.balance, cfg.riskPercent, ltf.entry, sl);
-
-      const tradeObj = {
-        trade_id: `TRD-${Date.now().toString().slice(-6)}`,
-        pair: coin.symbol,
-        direction: crt.direction,
-        status: 'PENDING',
-        entry: ltf.entry,
-        fvgTop: ltf.fvgTop,
-        fvgBottom: ltf.fvgBottom,
-        sl,
-        originalSl: sl,
-        tp1,
-        tp2,
-        tp1Hit: false,
-        planned_rr: 2.5,
-        units: sizing.units,
-        positionUsdt: sizing.positionSizeUSD,
-        riskAmount: sizing.riskAmount,
-        safeLeverage: sizing.requiredLeverage,
-        leverageCapped: sizing.capped,
-        htf_setup: crt.setupLabel,
-        ltf_trigger: ltf.triggerLabel,
-        orderflow_confluence: `OI ${of.oiChangePct.toFixed(2)}% | CVD $${Math.round(of.cvdDelta).toLocaleString()} | FR ${(coin.fundingRate * 100).toFixed(4)}%`,
-        btc_regime: btcRegime.state,
-        entryCandleTime: ltf.entryCandleTime || Date.now(),
-        createdAt: new Date().toISOString()
-      };
-
-      activeTrades.push(tradeObj);
-      activeSymbols.add(coin.symbol);
-      signals.push(tradeObj);
-
-      await notifyOwner(
-        `🚨 *A+ INSTITUTIONAL SIGNAL*\n` +
-        `💎 *Pair:* ${tradeObj.pair} (${tradeObj.direction})\n` +
-        `🧭 *BTC Regime:* ${btcRegime.state}\n\n` +
-        `📍 *Entry (FVG Mid):* \`${formatPrice(tradeObj.entry)}\`\n` +
-        `🛡️ *Anti-Sweep SL:* \`${formatPrice(tradeObj.sl)}\`\n` +
-        `🎯 *TP1 (1:1.5R):* \`${formatPrice(tradeObj.tp1)}\`\n` +
-        `🏆 *TP2 (1:2.5R):* \`${formatPrice(tradeObj.tp2)}\`\n\n` +
-        `💰 *Size:* ${sizing.units.toFixed(4)} units ($${sizing.positionSizeUSD.toFixed(2)})\n` +
-        `⚖️ *Risk:* $${sizing.riskAmount.toFixed(2)} (${cfg.riskPercent}%) | *Lev:* ${sizing.requiredLeverage}x${sizing.capped ? ' (MAX CAP)' : ''}\n` +
-        `📊 *HTF/LTF:* ${tradeObj.htf_setup} + ${tradeObj.ltf_trigger}\n` +
-        `🌊 *Order Flow:* ${tradeObj.orderflow_confluence}`
-      );
-    }
-
-    if (signals.length > 0) saveActiveTrades(activeTrades);
-    return {
-      status: 'ok',
-      scanned: topCoins.length,
-      signalsFound: signals.length,
-      btcRegime: btcRegime.state,
-      message: signals.length > 0
-        ? `✅ Scan සම්පූර්ණයි! Top ${topCoins.length} Crypto Perps පරීක්ෂා කර A+ Signals *${signals.length}* ක් හමුවිය.`
-        : `🔍 Top ${topCoins.length} Crypto Perps පරීක්ෂා කළා (BTC Regime: *${btcRegime.state}*). දැනට A+ Setup කිසිවක් නැත.`
-    };
+    const msg = opened ? `Opened ${opened} new A+ signal(s)` : `Scanned ${tickers.length} pairs (${tickers[0].source}) — no A+ setup`;
+    saveState({ lastScanSummary: msg });
+    return { ok: true, message: msg, opened };
   } catch (err) {
-    console.error('[TradingPlugin] Scan error:', err.message);
-    return { status: 'error', message: `⚠️ Scan error: ${err.message}` };
-  } finally {
-    isScanning = false;
-  }
+    console.error("[SCAN_ERROR]", err.message);
+    return { ok: false, message: err.message };
+  } finally { isScanning = false; }
 }
 
-async function checkActiveTradesLifecycle() {
+export async function monitorActiveTrades() {
+  if (isMonitoring) return;
+  isMonitoring = true;
   try {
-    const activeTrades = getActiveTrades();
-    if (activeTrades.length === 0) return;
-
-    const remaining = [];
-    const journal = getTradeJournal();
-    let changed = false;
-
-    for (const trade of activeTrades) {
-      const livePrice = await fetchLivePrice(trade.pair);
-      const sinceMs = trade.activatedAt ? new Date(trade.activatedAt).getTime() : new Date(trade.createdAt).getTime();
-      const extremes = await fetchRecentCandleExtremes(trade.pair, sinceMs);
-      if (!livePrice && !extremes) { remaining.push(trade); continue; }
-
-      const currentPrice = livePrice || extremes.lastClose;
-      const checkHigh = Math.max(currentPrice, extremes?.high ?? currentPrice);
-      const checkLow = Math.min(currentPrice, extremes?.low ?? currentPrice);
-      trade.lastPrice = currentPrice;
-      const isLong = trade.direction === 'LONG';
-
-      if (trade.status === 'PENDING') {
-        const entered = isLong
-          ? (checkLow <= trade.fvgTop && checkLow >= trade.fvgBottom * 0.995) || currentPrice <= trade.entry
-          : (checkHigh >= trade.fvgBottom && checkHigh <= trade.fvgTop * 1.005) || currentPrice >= trade.entry;
-        if (entered) {
-          trade.status = 'ACTIVE';
-          trade.activatedAt = new Date().toISOString();
-          changed = true;
-          await notifyOwner(`⚡ *TRADE ACTIVE:* ${trade.pair} (${trade.direction}) FVG Entry Zone එකට පැමිණියා (\`${formatPrice(currentPrice)}\`).`);
+    const active = readJson(ACTIVE_FILE, []);
+    if (!active.length) return;
+    const journal = readJson(JOURNAL_FILE, []), remaining = [];
+    for (const tr of active) {
+      const candles = await fetchKlines(tr.symbol, "5", 3);
+      if (!candles.length) { remaining.push(tr); continue; }
+      const last = candles[candles.length - 1], prev = candles[candles.length - 2] || last;
+      const high = Math.max(last.high, prev.high), low = Math.min(last.low, prev.low);
+      let closed = null;
+      if (tr.direction === "SHORT") {
+        if (tr.status === "PENDING" && high >= tr.entry) { tr.status = "ACTIVE"; await notifyOwner(`⚡ *ACTIVE: ${tr.symbol} (SHORT)* @ ${fmtPrice(last.close)}`); }
+        if (tr.status === "ACTIVE" || tr.status === "BREAKEVEN") {
+          if (low <= tr.tp2) closed = { outcome: "WIN", realizedR: 2.0, exitPrice: tr.tp2 };
+          else if (tr.status === "ACTIVE" && high >= tr.sl) closed = { outcome: "LOSS", realizedR: -1.0, exitPrice: tr.sl };
+          else if (tr.status === "ACTIVE" && low <= tr.tp1) { tr.status = "BREAKEVEN"; tr.activeSL = tr.entry; await notifyOwner(`🎯 *TP1 HIT: ${tr.symbol} (SHORT)* — Close 50%, move SL to Entry ${fmtPrice(tr.entry)}`); }
+          else if (tr.status === "BREAKEVEN" && high >= tr.entry) closed = { outcome: "BREAKEVEN_WIN", realizedR: 0.75, exitPrice: tr.entry };
         }
-        remaining.push(trade);
-        continue;
-      }
-
-      const hitTp1 = !trade.tp1Hit && (isLong ? checkHigh >= trade.tp1 : checkLow <= trade.tp1);
-      if (hitTp1) {
-        trade.tp1Hit = true;
-        trade.status = 'BREAKEVEN';
-        trade.sl = trade.entry;
-        changed = true;
-        await notifyOwner(
-          `🎯 *TP1 HIT (1:1.5R) — ${trade.pair}*\n` +
-          `✅ 50% Profit close කරන්න!\n` +
-          `🛡️ SL එක Entry (\`${formatPrice(trade.entry)}\`) වෙත Move කරන ලදී.`
-        );
-      }
-
-      const hitTp2 = isLong ? checkHigh >= trade.tp2 : checkLow <= trade.tp2;
-      const hitSl = isLong ? checkLow <= trade.sl : checkHigh >= trade.sl;
-
-      if (hitTp2 || hitSl) {
-        let outcome = 'LOSS', realizedR = -1.0;
-        if (hitTp2) { outcome = 'WIN'; realizedR = 2.0; }
-        else if (trade.tp1Hit) { outcome = 'BREAKEVEN_WIN'; realizedR = 0.75; }
-
-        const now = new Date();
-        journal.push({
-          trade_id: trade.trade_id,
-          date: now.toISOString(),
-          session: getTradingSession(now),
-          pair: trade.pair,
-          direction: trade.direction,
-          htf_setup: trade.htf_setup,
-          ltf_trigger: trade.ltf_trigger,
-          orderflow_confluence: trade.orderflow_confluence,
-          planned_rr: trade.planned_rr,
-          realized_r: realizedR,
-          outcome
-        });
-        changed = true;
-
-        const emoji = outcome === 'WIN' ? '🏆' : outcome === 'BREAKEVEN_WIN' ? '🛡️' : '❌';
-        await notifyOwner(
-          `${emoji} *TRADE CLOSED: ${trade.pair} (${outcome})*\n` +
-          `📊 *Realized:* ${realizedR >= 0 ? '+' : ''}${realizedR.toFixed(2)}R\n` +
-          `💵 *Ref Price:* \`${formatPrice(hitTp2 ? trade.tp2 : trade.sl)}\``
-        );
       } else {
-        remaining.push(trade);
+        if (tr.status === "PENDING" && low <= tr.entry) { tr.status = "ACTIVE"; await notifyOwner(`⚡ *ACTIVE: ${tr.symbol} (LONG)* @ ${fmtPrice(last.close)}`); }
+        if (tr.status === "ACTIVE" || tr.status === "BREAKEVEN") {
+          if (high >= tr.tp2) closed = { outcome: "WIN", realizedR: 2.0, exitPrice: tr.tp2 };
+          else if (tr.status === "ACTIVE" && low <= tr.sl) closed = { outcome: "LOSS", realizedR: -1.0, exitPrice: tr.sl };
+          else if (tr.status === "ACTIVE" && high >= tr.tp1) { tr.status = "BREAKEVEN"; tr.activeSL = tr.entry; await notifyOwner(`🎯 *TP1 HIT: ${tr.symbol} (LONG)* — Close 50%, move SL to Entry ${fmtPrice(tr.entry)}`); }
+          else if (tr.status === "BREAKEVEN" && low <= tr.entry) closed = { outcome: "BREAKEVEN_WIN", realizedR: 0.75, exitPrice: tr.entry };
+        }
       }
+      if (closed) {
+        journal.unshift({ ...tr, status: "CLOSED", ...closed, closedAt: new Date().toISOString() });
+        await notifyOwner(`${closed.realizedR > 0 ? "🏆" : "🛑"} *CLOSED: ${tr.symbol} (${tr.direction})* — ${closed.outcome} (${closed.realizedR > 0 ? "+" : ""}${closed.realizedR}R)`);
+      } else { tr.lastPrice = last.close; remaining.push(tr); }
     }
+    writeJson(ACTIVE_FILE, remaining);
+    writeJson(JOURNAL_FILE, journal.slice(0, 100));
+    await enforceKillSwitchIfNeeded();
+  } finally { isMonitoring = false; }
+}
 
-    if (changed) {
-      saveActiveTrades(remaining);
-      saveTradeJournal(journal);
-      await enforceKillSwitchIfNeeded();
+export function getDashboardData() {
+  return { state: getState(), riskConfig: getRiskConfig(), dailyStats: getDailyStats(), activeTrades: readJson(ACTIVE_FILE, []), journal: readJson(JOURNAL_FILE, []).slice(0, 25), now: new Date().toISOString() };
+}
+export async function getChartCandles(symbol = "BTCUSDT", tf = "5") {
+  const interval = ["5", "15", "240"].includes(String(tf)) ? String(tf) : "5";
+  const candles = await fetchKlines(symbol.toUpperCase(), interval, 120);
+  const trade = readJson(ACTIVE_FILE, []).find((t) => t.symbol === symbol.toUpperCase()) || null;
+  return { symbol: symbol.toUpperCase(), tf: interval, candles, trade };
+}
+export async function handleDashboardAction(body = {}) {
+  if (body.action === "test_alert") return await notifyOwner(`✅ *SANJU TRADING TEST ALERT*\nWhatsApp alert delivery is WORKING!\nUTC: ${new Date().toISOString()}`);
+  if (body.action === "scan_now") return await runMarketScan(true);
+  if (body.action === "update_risk") {
+    const balance = Math.max(10, Number(body.balance) || 100);
+    const riskPercent = Math.max(0.1, Number(body.riskPercent) || 1.0);
+    const maxLeverage = Math.min(MAX_SAFE_LEVERAGE, Math.max(1, Number(body.maxLeverage) || MAX_SAFE_LEVERAGE));
+    writeJson(RISK_FILE, { balance, riskPercent, maxLeverage });
+    return { ok: true, riskConfig: { balance, riskPercent, maxLeverage }, warning: riskPercent > 2 ? "Risk > 2% is aggressive. Recommended: 1.0%." : null };
+  }
+  if (body.action === "clear_bad") {
+    const active = readJson(ACTIVE_FILE, []);
+    const clean = active.filter((t) => isValidCryptoPerp(t.symbol, MIN_TURNOVER_USD));
+    writeJson(ACTIVE_FILE, clean);
+    return { ok: true, removed: active.length - clean.length };
+  }
+  return { ok: false, error: "Unknown action" };
+}
+export function initTradingPlugin(opts = {}) {
+  if (typeof opts.getSock === "function") sockGetter = opts.getSock;
+  if (opts.sock) directSock = opts.sock;
+  if (opts.ownerJid || opts.owner) configuredOwnerJid = opts.ownerJid || opts.owner;
+  if (monitorTimer) clearInterval(monitorTimer);
+  if (scanTimer) clearInterval(scanTimer);
+  monitorTimer = setInterval(() => monitorActiveTrades().catch((e) => console.error("[MONITOR_TICK]", e.message)), MONITOR_INTERVAL_MS);
+  scanTimer = setInterval(() => { if (getState().autoScan) runMarketScan(false).catch((e) => console.error("[SCAN_TICK]", e.message)); }, SCAN_INTERVAL_MS);
+  console.log("✅ SANJU Trading Plugin v4 (Clean Rebuild) Initialized");
+  enforceKillSwitchIfNeeded().catch(() => {});
+}
+export async function handleTradingCommand(arg1, arg2, arg3) {
+  let text = typeof arg1 === "string" ? arg1.trim() : typeof arg3 === "string" ? arg3.trim() : "";
+  if (arg1?.sendMessage) directSock = arg1;
+  if (!text) return null;
+  const lower = text.toLowerCase();
+  if (lower === "/testalert") {
+    const res = await notifyOwner(`✅ *SANJU TRADING TEST ALERT*\nWhatsApp delivery WORKING!\nUTC: ${new Date().toISOString()}`);
+    return res.ok ? `✅ Test alert sent to ${res.jid}` : `❌ Alert failed: ${res.error}`;
+  }
+  if (lower === "/scan") { const res = await runMarketScan(true); return `🔍 ${res.message}`; }
+  if (lower === "/stats") {
+    const d = getDashboardData();
+    return `📊 *SANJU TRADING STATS*\nKill-Switch: ${d.dailyStats.locked ? `🔴 LOCKED (${d.dailyStats.reason})` : "🟢 CLEAR"}\nToday UTC: ${d.dailyStats.netR}R | ${d.dailyStats.wins}W/${d.dailyStats.losses}L\nBTC: ${d.state.btcRegime.state} ($${d.state.btcRegime.price})\nFeed: ${d.state.dataSource} (${d.state.topPairsCount} pairs)\nActive: ${d.activeTrades.length}/${MAX_CONCURRENT_TRADES}\nRisk: $${d.riskConfig.balance} @ ${d.riskConfig.riskPercent}%`;
+  }
+  if (lower.startsWith("/risk")) {
+    const p = text.split(/\s+/);
+    if (p.length >= 3) {
+      const r = await handleDashboardAction({ action: "update_risk", balance: +p[1], riskPercent: +p[2] });
+      return `⚖️ Risk updated: $${r.riskConfig.balance} @ ${r.riskConfig.riskPercent}%${r.warning ? "\n⚠️ " + r.warning : ""}`;
     }
-  } catch (err) {
-    console.error('[TradingPlugin] Lifecycle loop error:', err.message);
+    const c = getRiskConfig();
+    return `⚖️ Risk: $${c.balance} @ ${c.riskPercent}% (max ${c.maxLeverage}x)`;
   }
-}
-
-export function initTradingPlugin(sockOrOpts, owner, askAiFunc) {
-  if (typeof sockOrOpts === 'function') {
-    sockGetter = sockOrOpts;
-    configuredOwnerJid = owner || null;
-    aiHelper = askAiFunc || null;
-  } else if (sockOrOpts && typeof sockOrOpts === 'object' && !sockOrOpts.sendMessage) {
-    sockGetter = typeof sockOrOpts.getSock === 'function' ? sockOrOpts.getSock : () => sockOrOpts.sock;
-    configuredOwnerJid = sockOrOpts.ownerJid || owner || null;
-    aiHelper = sockOrOpts.askAI || sockOrOpts.askAi || askAiFunc || null;
-  } else {
-    sockGetter = () => sockOrOpts;
-    configuredOwnerJid = owner || null;
-    aiHelper = askAiFunc || null;
-  }
-
-  const cfg = getRiskConfig();
-  if (lifecycleTimer) clearInterval(lifecycleTimer);
-  lifecycleTimer = setInterval(checkActiveTradesLifecycle, 35000);
-
-  if (newsTimer) clearInterval(newsTimer);
-  newsTimer = setInterval(checkEconomicNews, 30 * 60000);
-  checkEconomicNews().catch(() => {});
-  updateBtcRegime().catch(() => {});
-
-  const ks = getKillSwitchStatus();
-  if (cfg.autoScan && !ks.locked) {
-    if (autoScanTimer) clearInterval(autoScanTimer);
-    autoScanTimer = setInterval(() => runInstitutionalScan(false), 15 * 60000);
-  }
-  console.log('✅ SANJU Trading Plugin v3 Initialized (Live getSock + Strict Crypto Perps + Wick Lifecycle + Kill-Switch)');
-}
-
-export async function getTradingDashboardData() {
-  const cfg = getRiskConfig();
-  const activeTrades = getActiveTrades();
-  const journal = getTradeJournal();
-  const stats = getOverallStats();
-  const killSwitch = getKillSwitchStatus();
-  const newsLock = isNewsLocked(cfg);
-  if (!btcRegimeCache.updatedAt) await updateBtcRegime();
-  if (!autoNewsState.lastChecked) await checkEconomicNews();
-
-  return {
-    riskConfig: cfg, stats, killSwitch, activeTrades,
-    recentJournal: journal.slice(-15).reverse(),
-    btcRegime: btcRegimeCache,
-    newsStatus: {
-      locked: newsLock.locked, reason: newsLock.reason,
-      manualNewsLock: Boolean(cfg.newsLock),
-      autoNewsLockEnabled: cfg.autoNewsLock !== false,
-      upcomingUsdHigh: autoNewsState.upcomingUsdHigh
-    },
-    autoScanEnabled: Boolean(cfg.autoScan) && !killSwitch.locked,
-    isScanning
-  };
-}
-
-export async function executeTradingAction(action, payload = {}) {
-  const cfg = getRiskConfig();
-  if (action === 'test_alert') {
-    const res = await notifyOwner(`✅ *SANJU TRADING TEST ALERT*\nWhatsApp alert delivery is WORKING!\nTime: ${new Date().toISOString()}`);
-    return res.ok ? { status: 'ok', message: `✅ Test alert sent to ${res.targetJid}` } : { status: 'error', message: `❌ Alert failed: ${res.error}` };
-  }
-  if (action === 'scan') return await runInstitutionalScan(true);
-  if (action === 'toggle_autoscan') {
-    const ks = getKillSwitchStatus();
-    if (!cfg.autoScan && ks.locked) return { status: 'locked', message: '🛑 Kill-Switch is locked for today (00:00 UTC reset).' };
-    cfg.autoScan = !cfg.autoScan;
-    saveRiskConfig(cfg);
-    if (cfg.autoScan) {
-      if (autoScanTimer) clearInterval(autoScanTimer);
-      autoScanTimer = setInterval(() => runInstitutionalScan(false), 15 * 60000);
-    } else if (autoScanTimer) { clearInterval(autoScanTimer); autoScanTimer = null; }
-    return { status: 'ok', autoScan: cfg.autoScan };
-  }
-  if (action === 'toggle_newslock') {
-    cfg.newsLock = !cfg.newsLock;
-    saveRiskConfig(cfg);
-    return { status: 'ok', newsLock: cfg.newsLock };
-  }
-  if (action === 'update_risk') {
-    const bal = parseFloat(payload.balance), risk = parseFloat(payload.riskPercent);
-    if (!isNaN(bal) && bal > 0) cfg.balance = bal;
-    if (!isNaN(risk) && risk > 0 && risk <= 10) cfg.riskPercent = risk;
-    saveRiskConfig(cfg);
-    const warn = cfg.riskPercent > 2 ? ' ⚠️ Warning: Risk > 2% is aggressive!' : '';
-    return { status: 'ok', riskConfig: cfg, message: `✅ Risk updated: $${cfg.balance} @ ${cfg.riskPercent}%${warn}` };
-  }
-  return { status: 'error', message: 'Unknown action' };
-}
-
-export async function getChartCandles(symbol = 'BTCUSDT', tf = '5m') {
-  const map = { '5m': ['5', '5m', 120], '15m': ['15', '15m', 120], '4h': ['240', '4h', 80] };
-  const [bybitTf, binanceTf, limit] = map[tf] || map['5m'];
-  const klines = await fetchKlines(symbol.toUpperCase(), bybitTf, binanceTf, limit);
-  const seen = new Set(), out = [];
-  for (const k of klines) {
-    const t = Math.floor(k.time / 1000);
-    if (!seen.has(t)) { seen.add(t); out.push({ time: t, open: k.open, high: k.high, low: k.low, close: k.close }); }
-  }
-  return out.sort((a, b) => a.time - b.time);
-}
-
-export async function handleTradingCommand(arg1, arg2, arg3, arg4) {
-  let useSock = null, senderJid = null, text = '', askAiFunc = aiHelper;
-  if (typeof arg1 === 'string') { text = arg1; senderJid = arg2; }
-  else { useSock = arg1; senderJid = arg2; text = arg3 || ''; askAiFunc = arg4 || aiHelper; }
-
-  if (!text || !text.startsWith('/')) return null;
-  const parts = text.trim().split(/\s+/);
-  const cmd = parts[0].toLowerCase(), argCmd = parts[1]?.toLowerCase();
-  const tradingCmds = ['/scan', '/autoscan', '/active', '/risk', '/stats', '/newslock', '/journal_ai', '/tradehelp', '/testalert'];
-  if (!tradingCmds.includes(cmd)) return null;
-
-  let finalReply = '';
-  const reply = async (msg) => {
-    finalReply = msg;
-    if (useSock && senderJid) { try { await useSock.sendMessage(senderJid, { text: msg }); } catch (_) {} }
-  };
-
-  if (cmd === '/testalert') {
-    const res = await notifyOwner(`✅ *SANJU /testalert OK*\nAutomatic WhatsApp alerts are active!\nTime: ${new Date().toISOString()}`);
-    await reply(res.ok ? `✅ Test alert delivered to ${res.targetJid}` : `❌ Alert failed: ${res.error}`);
-    return useSock ? true : finalReply;
-  }
-  if (cmd === '/tradehelp') {
-    await reply(
-      `📈 *SANJU INSTITUTIONAL TRADING COMMANDS*\n\n` +
-      `• \`/scan\` — 4-Layer Scan\n` +
-      `• \`/autoscan on\` | \`off\` — Auto-Scan (15m)\n` +
-      `• \`/active\` — Active Trades & Live PnL\n` +
-      `• \`/risk <balance> <risk%>\` — Capital & Risk %\n` +
-      `• \`/stats\` — Win Rate, Net R, Kill-Switch\n` +
-      `• \`/newslock on\` | \`off\` — News Lockout\n` +
-      `• \`/journal_ai\` — AI Diagnostics (සිංහලෙන්)\n` +
-      `• \`/testalert\` — Test WhatsApp Alert`
-    );
-    return useSock ? true : finalReply;
-  }
-  if (cmd === '/scan') {
-    const sock = getLiveSock();
-    if (sock && senderJid) { try { await sock.sendMessage(senderJid, { text: '🔍 *4-Layer Institutional Scan ආරම්භ කරන ලදී...*' }); } catch (_) {} }
-    const res = await runInstitutionalScan(true);
-    await reply(res.message);
-    return useSock ? true : finalReply;
-  }
-  if (cmd === '/autoscan') {
-    const cfg = getRiskConfig(), ks = getKillSwitchStatus();
-    if (argCmd === 'on') {
-      if (ks.locked) { await reply('🛑 Kill-Switch is locked for today (00:00 UTC reset).'); return useSock ? true : finalReply; }
-      cfg.autoScan = true; saveRiskConfig(cfg);
-      if (autoScanTimer) clearInterval(autoScanTimer);
-      autoScanTimer = setInterval(() => runInstitutionalScan(false), 15 * 60000);
-      await reply('✅ *Auto-Scan ON*');
-    } else if (argCmd === 'off') {
-      cfg.autoScan = false; saveRiskConfig(cfg);
-      if (autoScanTimer) { clearInterval(autoScanTimer); autoScanTimer = null; }
-      await reply('🛑 *Auto-Scan OFF*');
-    } else await reply(`ℹ️ Auto-Scan: *${cfg.autoScan ? 'ON' : 'OFF'}*`);
-    return useSock ? true : finalReply;
-  }
-  if (cmd === '/newslock') {
-    const cfg = getRiskConfig();
-    if (argCmd === 'on') { cfg.newsLock = true; saveRiskConfig(cfg); await reply('📰 *Manual News Lock ON*'); }
-    else if (argCmd === 'off') { cfg.newsLock = false; saveRiskConfig(cfg); await reply('✅ *Manual News Lock OFF*'); }
-    else { const nl = isNewsLocked(cfg); await reply(`📰 News Lock: *${nl.locked ? 'LOCKED' : 'OPEN'}*`); }
-    return useSock ? true : finalReply;
-  }
-  if (cmd === '/risk') {
-    const bal = parseFloat(parts[1]), risk = parseFloat(parts[2]), cfg = getRiskConfig();
-    if (isNaN(bal) || isNaN(risk) || bal <= 0 || risk <= 0 || risk > 10) {
-      await reply(`⚖️ Balance: $${cfg.balance} | Risk: ${cfg.riskPercent}%\nUsage: \`/risk 500 1\``);
-      return useSock ? true : finalReply;
-    }
-    cfg.balance = bal; cfg.riskPercent = risk; saveRiskConfig(cfg);
-    await reply(`✅ Risk updated: $${bal} @ ${risk}%${risk > 2 ? '\n⚠️ Warning: Risk > 2% is aggressive.' : ''}`);
-    return useSock ? true : finalReply;
-  }
-  if (cmd === '/active') {
-    const trades = getActiveTrades();
-    if (trades.length === 0) { await reply('📭 දැනට Active Trades කිසිවක් නැත.'); return useSock ? true : finalReply; }
-    let msg = `📊 *ACTIVE TRADES (${trades.length})*\n\n`;
-    for (const t of trades) {
-      const liveP = (await fetchLivePrice(t.pair)) || t.lastPrice || t.entry;
-      const riskDist = Math.abs(t.entry - t.originalSl) || 1;
-      const pnlR = t.direction === 'LONG' ? (liveP - t.entry) / riskDist : (t.entry - liveP) / riskDist;
-      msg += `• *${t.pair}* (${t.direction}) — *${t.status}*\n  Entry: \`${formatPrice(t.entry)}\` | Live: \`${formatPrice(liveP)}\`\n  SL: \`${formatPrice(t.sl)}\` | TP2: \`${formatPrice(t.tp2)}\`\n  Live PnL: *${pnlR >= 0 ? '+' : ''}${pnlR.toFixed(2)}R*\n\n`;
-    }
-    await reply(msg.trim());
-    return useSock ? true : finalReply;
-  }
-  if (cmd === '/stats') {
-    const st = getOverallStats(), ks = getKillSwitchStatus(), cfg = getRiskConfig();
-    await updateBtcRegime(); await checkEconomicNews();
-    const nl = isNewsLocked(cfg);
-    await reply(
-      `📈 *SANJU TRADING STATS*\n\n` +
-      `• *Total Trades:* ${st.total} (W: ${st.wins} | L: ${st.losses})\n` +
-      `• *Win Rate:* ${st.winRate}%\n` +
-      `• *Net Return:* ${st.netR >= 0 ? '+' : ''}${st.netR.toFixed(2)}R\n` +
-      `• *Daily Kill-Switch:* ${ks.locked ? '🔴 LOCKED' : '🟢 SAFE'} (Today: ${ks.dailyNetR.toFixed(2)}R | Losses: ${ks.consecutiveLosses})\n` +
-      `• *BTC 4H Regime:* ${btcRegimeCache.state} ($${btcRegimeCache.price.toFixed(0)})\n` +
-      `• *News Lock:* ${nl.locked ? `🔴 ${nl.reason}` : '🟢 CLEAR'}\n` +
-      `• *Auto-Scan:* ${cfg.autoScan && !ks.locked ? '🟢 ON' : '⚪ OFF'}`
-    );
-    return useSock ? true : finalReply;
-  }
-  if (cmd === '/journal_ai') {
-    const journal = getTradeJournal();
-    if (journal.length === 0) { await reply('📓 Closed Trades නැත.'); return useSock ? true : finalReply; }
-    const aiFn = askAiFunc || aiHelper;
-    if (!aiFn) { await reply('⚠️ AI Helper නැත.'); return useSock ? true : finalReply; }
-    const prompt = `Analyze this crypto trading journal JSON and reply strictly in natural Sinhala:\n1. Best/worst session win-rates.\n2. Most profitable setup.\n3. Recurring mistakes & 1 strict rule.\n\n${JSON.stringify(journal.slice(-50))}`;
-    try {
-      const analysis = await aiFn(prompt);
-      const out = typeof analysis === 'string' ? analysis : (analysis?.text || analysis?.reply || JSON.stringify(analysis));
-      await reply(`🧠 *AI TRADE JOURNAL DIAGNOSTICS*\n\n${out}`);
-    } catch (err) { await reply(`⚠️ AI Analysis error: ${err.message}`); }
-    return useSock ? true : finalReply;
+  if (lower === "/clearbad") {
+    const r = await handleDashboardAction({ action: "clear_bad" });
+    return `🧹 Removed ${r.removed} invalid symbol(s).`;
   }
   return null;
 }

@@ -1,0 +1,10 @@
+{
+  "balance": 100,
+  "riskPercent": 5,
+  "autoscan": false,
+  "newslock": false,
+  "killSwitchDate": "",
+  "ownerJid": "235897454915805@lid",
+  "autoScan": true,
+  "newsLock": false
+}

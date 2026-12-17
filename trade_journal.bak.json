@@ -1,0 +1,41 @@
+[
+  {
+    "trade_id": "TRD-556909",
+    "date": "2026-12-16T01:06:09.389Z",
+    "session": "Asia",
+    "pair": "SOXSUSDT",
+    "direction": "SHORT",
+    "htf_setup": "Closed 4H CRT Bearish Sweep",
+    "ltf_trigger": "5m MSS + Unmitigated Bearish FVG",
+    "orderflow_confluence": "OI -0.19% | CVD +$8502 | FR 0.0000%",
+    "planned_rr": 2.5,
+    "realized_r": -1,
+    "outcome": "LOSS"
+  },
+  {
+    "trade_id": "TRD-478308",
+    "date": "2026-12-16T05:16:31.350Z",
+    "session": "Asia",
+    "pair": "SPCXUSDT",
+    "direction": "SHORT",
+    "htf_setup": "Closed 4H CRT Bearish Sweep",
+    "ltf_trigger": "5m MSS + Unmitigated Bearish FVG",
+    "orderflow_confluence": "OI 0.67% | CVD $-24942 | FR 0.0000%",
+    "planned_rr": 2.5,
+    "realized_r": -1,
+    "outcome": "LOSS"
+  },
+  {
+    "trade_id": "TRD-578929",
+    "date": "2026-12-17T01:39:32.706Z",
+    "session": "Asia",
+    "pair": "OUSDT",
+    "direction": "SHORT",
+    "htf_setup": "Closed 4H CRT Bearish Sweep",
+    "ltf_trigger": "5m MSS + Unmitigated Bearish FVG",
+    "orderflow_confluence": "OI -1.64% | CVD $-142 | FR 0.0050%",
+    "planned_rr": 2.5,
+    "realized_r": -1,
+    "outcome": "LOSS"
+  }
+]

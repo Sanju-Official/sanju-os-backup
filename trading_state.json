@@ -1,0 +1,13 @@
+{
+  "killSwitchAlertedDate": null,
+  "lastScanAt": "2026-12-17T02:31:57.524Z",
+  "lastScanSummary": "Scanned 25 pairs (BYBIT) — no A+ setup",
+  "btcRegime": {
+    "state": "RANGE",
+    "price": 44759.3,
+    "change24h": 0.46
+  },
+  "autoScan": true,
+  "dataSource": "BYBIT",
+  "topPairsCount": 25
+}

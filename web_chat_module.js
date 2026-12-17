@@ -1,4 +1,5 @@
-import { getTradingDashboardData, executeTradingAction, getChartCandles } from './tradingPlugin.js';
+import { renderTradingDashboardHtml } from "./trading_dashboard.js";
+import { getDashboardData, getChartCandles, handleDashboardAction } from "./tradingPlugin.js";
 import http from 'node:http';
 import fs from 'node:fs';
 import { getSanjuVersionNum, applyAutoBranding } from './sanju_branding.js';
@@ -141,9 +142,8 @@ function buildDashboardHtml() {
   .modal { display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.78); align-items: center; justify-content: center; padding: 16px; z-index: 50; }
   .modal-inner { background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 16px; width: 100%; max-width: 400px; display: grid; gap: 10px; }
 </style>
-<script src="https://unpkg.com/lightweight-charts@4.1.3/dist/lightweight-charts.standalone.production.js"></script>
 </head>
-<body>
+<body><div style="padding:8px 12px;background:#0b1220;border-bottom:1px solid #1e293b;display:flex;justify-content:flex-end;"><a href="/trading" style="background:#0284c7;color:#fff;padding:7px 14px;border-radius:10px;text-decoration:none;font-weight:800;font-size:13px;">📈 Open Trading v4</a></div>
 <div class="wrap">
   <div class="header">
     <div>
@@ -602,305 +602,43 @@ async function saveKeys() {
 
 refreshStats();
 </script>
-
-<style>
-  #sanjuTradingPanel { display:none; max-width:1000px; margin:14px auto; padding:0 12px 40px; color:#e2e8f0; }
-  .st-card { background:#131a26; border:1px solid #232e42; border-radius:14px; padding:14px; margin-bottom:14px; }
-  .st-card h3 { font-size:14px; color:#38bdf8; margin:0 0 10px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; }
-  .st-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(145px,1fr)); gap:10px; }
-  .st-box { background:#0f1623; border:1px solid #232e42; border-radius:10px; padding:10px; }
-  .st-lbl { font-size:11px; color:#94a3b8; }
-  .st-val { font-size:16px; font-weight:700; margin-top:4px; }
-  .st-row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
-  .st-btn { background:#38bdf8; color:#09111e; border:none; padding:8px 13px; border-radius:9px; font-weight:700; font-size:12.5px; cursor:pointer; }
-  .st-btn-sec { background:#1e293b; color:#e2e8f0; border:1px solid #232e42; }
-  .st-btn-sec.st-tf-act { background:#38bdf8; color:#09111e; }
-  .st-btn-grn { background:#22c55e; color:#052e16; }
-  .st-inp { background:#0f1623; border:1px solid #232e42; color:#e2e8f0; padding:8px 10px; border-radius:9px; font-size:13px; }
-  .st-badge { padding:3px 8px; border-radius:999px; font-size:11px; font-weight:700; }
-  .st-b-grn { background:rgba(34,197,94,0.18); color:#22c55e; }
-  .st-b-red { background:rgba(239,68,68,0.18); color:#ef4444; }
-  .st-b-amb { background:rgba(245,158,11,0.18); color:#f59e0b; }
-  .st-b-blu { background:rgba(56,189,248,0.18); color:#38bdf8; }
-  .st-item { background:#0f1623; border:1px solid #232e42; border-radius:10px; padding:10px; margin-bottom:8px; font-size:13px; }
-  #tvChartWrap { width:100%; height:360px; background:#0b0f17; border:1px solid #232e42; border-radius:10px; overflow:hidden; }
-  .st-an-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(200px,1fr)); gap:8px; margin-top:10px; }
-  .st-an-step { background:#0f1623; border-left:3px solid #38bdf8; padding:8px 10px; border-radius:6px; font-size:12px; }
-</style>
-
-<div id="sanjuTradingPanel">
-  <div class="st-card">
-    <h3>🧭 Market Regime & News Lock <button class="st-btn st-btn-sec" onclick="loadTradingData()">🔄 Refresh</button></h3>
-    <div class="st-grid">
-      <div class="st-box"><div class="st-lbl">BTC 4H Regime</div><div class="st-val" id="tBtcRegime">--</div></div>
-      <div class="st-box"><div class="st-lbl">News Lock</div><div class="st-val" id="tNewsLock">--</div></div>
-      <div class="st-box"><div class="st-lbl">Win Rate / Net R</div><div class="st-val" id="tStats">--</div></div>
-      <div class="st-box"><div class="st-lbl">Kill-Switch</div><div class="st-val" id="tKillSwitch">--</div></div>
-    </div>
-    <div class="st-row" style="margin-top:12px;">
-      <button class="st-btn" onclick="tradingAction('scan')">🔍 Scan Now</button>
-      <button class="st-btn st-btn-grn" onclick="tradingAction('test_alert')">🧪 Test WhatsApp Alert</button>
-      <button class="st-btn st-btn-sec" id="btnAutoScan" onclick="tradingAction('toggle_autoscan')">Auto-Scan: --</button>
-      <button class="st-btn st-btn-sec" id="btnNewsLock" onclick="tradingAction('toggle_newslock')">Manual NewsLock: --</button>
-    </div>
-    <p id="tradingActionMsg" style="margin-top:8px;font-size:12.5px;color:#38bdf8;"></p>
-  </div>
-
-  <div class="st-card" id="chartCard">
-    <h3>📊 Live Signal Chart (TradingView)
-      <div class="st-row">
-        <select id="chartSymbolSelect" class="st-inp" style="width:auto;" onchange="renderSelectedChart(true)">
-          <option value="BTCUSDT">BTCUSDT</option>
-          <option value="ETHUSDT">ETHUSDT</option>
-          <option value="SOLUSDT">SOLUSDT</option>
-        </select>
-        <button class="st-btn st-btn-sec st-tf-act" id="tf-5m" onclick="setChartTf('5m', this)">5m</button>
-        <button class="st-btn st-btn-sec" id="tf-15m" onclick="setChartTf('15m', this)">15m</button>
-        <button class="st-btn st-btn-sec" id="tf-4h" onclick="setChartTf('4h', this)">4H</button>
-      </div>
-    </h3>
-    <div id="tvChartWrap"></div>
-    <div id="signalAnalysisBox"></div>
-  </div>
-
-  <div class="st-card">
-    <h3>⚡ Active & Pending Trades (Tap to View on Chart)</h3>
-    <div id="activeTradesBox">No active trades.</div>
-  </div>
-
-  <div class="st-card">
-    <h3>⚖️ Risk & Capital Config</h3>
-    <div class="st-row">
-      <input type="number" id="riskBal" class="st-inp" placeholder="Balance ($)" style="max-width:140px;">
-      <input type="number" id="riskPct" class="st-inp" step="0.1" placeholder="Risk %" style="max-width:110px;">
-      <button class="st-btn st-btn-grn" onclick="saveRiskCfg()">Update Risk</button>
-    </div>
-  </div>
-
-  <div class="st-card">
-    <h3>📰 Upcoming High-Impact USD News</h3>
-    <div id="upcomingNewsBox">Checking calendar...</div>
-  </div>
-
-  <div class="st-card">
-    <h3>📓 Recent Trade Journal</h3>
-    <div id="journalBox">No closed trades yet.</div>
-  </div>
-</div>
-
-<script>
-(function() {
-  let cachedTradingData = null, currentChartTf = '5m', tvChart = null, tvSeries = null, activePriceLines = [], chartTimer = null;
-
-  function setupTradingTabButton() {
-    if (document.getElementById('btnTabTrading')) return;
-    const btns = Array.from(document.querySelectorAll('button'));
-    const refBtn = btns.find(b => /chat|media|store|caller|nvq/i.test(b.textContent || ''));
-    if (!refBtn || !refBtn.parentElement) return;
-    const bar = refBtn.parentElement;
-
-    Array.from(bar.querySelectorAll('button')).forEach(b => {
-      b.addEventListener('click', () => {
-        document.getElementById('sanjuTradingPanel').style.display = 'none';
-        const btnT = document.getElementById('btnTabTrading');
-        if (btnT) btnT.classList.remove('active');
-      });
-    });
-
-    const tBtn = document.createElement('button');
-    tBtn.id = 'btnTabTrading';
-    tBtn.className = refBtn.className.replace(/active/g, '').trim();
-    tBtn.textContent = '📈 Trading';
-    tBtn.onclick = function() {
-      Array.from(bar.querySelectorAll('button')).forEach(b => b.classList.remove('active'));
-      tBtn.classList.add('active');
-      document.querySelectorAll('.tab-panel, .panel, .tab-pane, .view, main > div, main > section').forEach(el => {
-        if (el.id !== 'sanjuTradingPanel' && el.style.display !== 'none') {
-          el.classList.remove('active');
-          el.style.display = 'none';
-        }
-      });
-      const panel = document.getElementById('sanjuTradingPanel');
-      panel.style.display = 'block';
-      window.loadTradingData();
-      if (!chartTimer) {
-        chartTimer = setInterval(() => {
-          if (panel.style.display === 'block') window.renderSelectedChart(false);
-        }, 15000);
-      }
-    };
-    bar.appendChild(tBtn);
-  }
-
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', setupTradingTabButton);
-  else setupTradingTabButton();
-
-  function initTvChart() {
-    const c = document.getElementById('tvChartWrap');
-    if (!window.LightweightCharts) return false;
-    if (!tvChart) {
-      c.innerHTML = '';
-      tvChart = LightweightCharts.createChart(c, {
-        width: c.clientWidth || 340, height: 360,
-        layout: { background: { color: '#0b0f17' }, textColor: '#cbd5e1' },
-        grid: { vertLines: { color: '#1e293b' }, horzLines: { color: '#1e293b' } },
-        rightPriceScale: { borderColor: '#232e42' },
-        timeScale: { borderColor: '#232e42', timeVisible: true, secondsVisible: false }
-      });
-      tvSeries = tvChart.addCandlestickSeries({ upColor:'#22c55e', downColor:'#ef4444', borderVisible:false, wickUpColor:'#22c55e', wickDownColor:'#ef4444' });
-      window.addEventListener('resize', () => { if (tvChart && c.clientWidth > 0) tvChart.applyOptions({ width: c.clientWidth }); });
-    }
-    return true;
-  }
-
-  window.setChartTf = function(tf, btn) {
-    currentChartTf = tf;
-    document.querySelectorAll('[id^="tf-"]').forEach(b => b.classList.remove('st-tf-act'));
-    btn.classList.add('st-tf-act');
-    window.renderSelectedChart(true);
-  };
-
-  window.selectTradeForChart = function(pair) {
-    document.getElementById('chartSymbolSelect').value = pair;
-    window.renderSelectedChart(true);
-    document.getElementById('chartCard').scrollIntoView({ behavior: 'smooth' });
-  };
-
-  window.renderSelectedChart = async function(fit) {
-    if (!initTvChart()) return;
-    const symbol = document.getElementById('chartSymbolSelect').value || 'BTCUSDT';
-    try {
-      const res = await fetch('/api/trading-chart?symbol=' + encodeURIComponent(symbol) + '&tf=' + encodeURIComponent(currentChartTf));
-      const data = await res.json();
-      const candles = data.candles || [];
-      if (!candles.length) return;
-      tvSeries.setData(candles);
-      for (const pl of activePriceLines) { try { tvSeries.removePriceLine(pl); } catch {} }
-      activePriceLines = [];
-      tvSeries.setMarkers([]);
-
-      const trade = (cachedTradingData?.activeTrades || []).find(t => t.pair === symbol);
-      const box = document.getElementById('signalAnalysisBox');
-      if (trade) {
-        const addL = (p, color, title, style) => {
-          if (p) activePriceLines.push(tvSeries.createPriceLine({ price: Number(p), color, lineWidth: 2, lineStyle: style || 0, axisLabelVisible: true, title }));
-        };
-        addL(trade.entry, '#38bdf8', 'ENTRY', 0);
-        addL(trade.sl, '#ef4444', 'SL', 0);
-        addL(trade.tp1, '#f59e0b', 'TP1', 2);
-        addL(trade.tp2, '#22c55e', 'TP2', 0);
-        addL(trade.fvgTop, '#a855f7', 'FVG TOP', 3);
-        addL(trade.fvgBottom, '#a855f7', 'FVG BOT', 3);
-
-        const refMs = trade.entryCandleTime || (trade.activatedAt ? new Date(trade.activatedAt).getTime() : new Date(trade.createdAt).getTime());
-        const sigSec = Math.floor(refMs / 1000);
-        let closest = candles[candles.length - 1], minD = Infinity;
-        for (const k of candles) { const d = Math.abs(k.time - sigSec); if (d < minD) { minD = d; closest = k; } }
-        tvSeries.setMarkers([{
-          time: closest.time,
-          position: trade.direction === 'SHORT' ? 'aboveBar' : 'belowBar',
-          color: trade.direction === 'SHORT' ? '#ef4444' : '#22c55e',
-          shape: trade.direction === 'SHORT' ? 'arrowDown' : 'arrowUp',
-          text: 'ENTRY ' + trade.direction + ' @ ' + Number(trade.entry).toFixed(2)
-        }]);
-        box.innerHTML = '<div class="st-an-grid">'
-        + '<div class="st-an-item"><b>1. HTF 4H CRT: </b>' + (trade.crtReason || (trade.analysis && trade.analysis.htf) || 'Closed 4H CRT Sweep') + '</div>'
-        + '<div class="st-an-item"><b>2. Order Flow: </b>' + (trade.ofReason || (trade.analysis && trade.analysis.orderFlow) || 'OI / CVD / FR Verified') + '</div>'
-        + '<div class="st-an-item"><b>3. LTF Sniper: </b>' + (trade.ltfReason || (trade.analysis && trade.analysis.ltf) || '5m MSS + Unmitigated FVG') + '</div>'
-        + '<div class="st-an-item"><b>4. Size &amp; Lev: </b>$' + Number(trade.positionSizeUSD || trade.sizeUSD || 0).toFixed(2) + ' (' + (trade.requiredLeverage || trade.leverage || 1) + 'x' + (trade.leverageCapped ? ' MAX' : '') + ')</div>'
-        + '</div>';
-      } else {
-        box.innerHTML = '<div class="st-an-grid">'
-          + '<div class="st-an-item"><b>1. HTF 4H CRT: </b>' + (trade.crtReason || (trade.analysis && trade.analysis.htf) || 'Closed 4H CRT Sweep') + '</div>'
-          + '<div class="st-an-item"><b>2. Order Flow: </b>' + (trade.ofReason || (trade.analysis && trade.analysis.orderFlow) || 'OI / CVD / FR Verified') + '</div>'
-          + '<div class="st-an-item"><b>3. LTF Sniper: </b>' + (trade.ltfReason || (trade.analysis && trade.analysis.ltf) || '5m MSS + Unmitigated FVG') + '</div>'
-          + '<div class="st-an-item"><b>4. Size &amp; Lev: </b>$' + Number(trade.positionSizeUSD || trade.positionUsdt || trade.sizeUSD || 0).toFixed(2) + ' (' + (trade.requiredLeverage || trade.safeLeverage || trade.leverage || 1) + 'x' + (trade.leverageCapped ? ' MAX' : '') + ')</div>'
-          + '</div>';
-      } else {
-        box.innerHTML = '<div style="margin-top:8px;font-size:12px;color:#94a3b8;">ℹ️ ' + symbol + ' Live Market Chart</div>';
-      }
-      if (fit) tvChart.timeScale().fitContent();
-    } catch (e) {}
-  };
-
-  window.loadTradingData = async function() {
-    try {
-      const res = await fetch('/api/trading-data');
-      const d = await res.json();
-      cachedTradingData = d;
-      document.getElementById('tBtcRegime').innerHTML = (d.btcRegime?.state || 'UNKNOWN') + '<div style="font-size:11px;color:#94a3b8;">USD ' + Math.round(d.btcRegime?.price || 0) + '</div>';
-      document.getElementById('tNewsLock').innerHTML = d.newsStatus?.locked ? '<span class="st-badge st-b-red">LOCKED</span>' : '<span class="st-badge st-b-grn">CLEAR</span>';
-      document.getElementById('tStats').textContent = (d.stats?.winRate || 0) + '% | ' + (d.stats?.netR >= 0 ? '+' : '') + (d.stats?.netR || 0).toFixed(2) + 'R';
-      document.getElementById('tKillSwitch').innerHTML = d.killSwitch?.locked ? '<span class="st-badge st-b-red">LOCKED</span>' : '<span class="st-badge st-b-grn">SAFE</span>';
-      document.getElementById('btnAutoScan').textContent = 'Auto-Scan: ' + (d.autoScanEnabled ? 'ON 🟢' : 'OFF ⚪');
-      document.getElementById('btnNewsLock').textContent = 'Manual NewsLock: ' + (d.newsStatus?.manualNewsLock ? 'ON 🔴' : 'OFF ⚪');
-      if (d.riskConfig) {
-        document.getElementById('riskBal').value = d.riskConfig.balance;
-        document.getElementById('riskPct').value = d.riskConfig.riskPercent;
-      }
-      const trades = d.activeTrades || [];
-      const sel = document.getElementById('chartSymbolSelect');
-      const allPairs = [...new Set([...trades.map(t => t.pair), 'BTCUSDT', 'ETHUSDT', 'SOLUSDT'])];
-      sel.innerHTML = allPairs.map(p => '<option value="' + p + '">' + p + (trades.some(t => t.pair === p) ? ' ⚡' : '') + '</option>').join('');
-      if (trades.length > 0) sel.value = trades[0].pair;
-
-      document.getElementById('activeTradesBox').innerHTML = trades.length
-        ? trades.map(t => '<div class="st-item" style="cursor:pointer;" data-pair="' + t.pair + '" onclick="selectTradeForChart(this.dataset.pair)"><div class="st-row" style="justify-content:space-between;"><b>' + t.pair + ' (' + t.direction + ') <span class="st-badge st-b-amb">' + t.status + '</span></b><span class="st-badge st-b-blu">📊 View Chart</span></div><div style="margin-top:4px;color:#94a3b8;">Entry: ' + Number(t.entry).toFixed(4) + ' | SL: ' + Number(t.sl).toFixed(4) + ' | TP1: ' + Number(t.tp1).toFixed(4) + ' | TP2: ' + Number(t.tp2).toFixed(4) + '</div></div>').join('')
-        : '<span style="color:#94a3b8;">No active trades.</span>';
-
-      const news = d.newsStatus?.upcomingUsdHigh || [];
-      document.getElementById('upcomingNewsBox').innerHTML = news.length
-        ? news.map(n => '<div class="st-item"><b>' + n.title + '</b><br><span style="color:#94a3b8;">' + new Date(n.dateMs).toLocaleString() + '</span></div>').join('')
-        : '<span style="color:#94a3b8;">No upcoming High-Impact USD events.</span>';
-
-      const jr = d.recentJournal || [];
-      document.getElementById('journalBox').innerHTML = jr.length
-        ? jr.map(j => '<div class="st-item"><b>' + j.pair + ' (' + j.direction + ')</b> — <span class="st-badge ' + (j.realized_r >= 0 ? 'st-b-grn' : 'st-b-red') + '">' + j.outcome + ' (' + j.realized_r + 'R)</span></div>').join('')
-        : '<span style="color:#94a3b8;">No closed trades yet.</span>';
-
-      window.renderSelectedChart(true);
-    } catch (e) {}
-  };
-
-  window.tradingAction = async function(action, payload) {
-    document.getElementById('tradingActionMsg').textContent = '⏳ Running ' + action + '...';
-    const res = await fetch('/api/trading-action', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ action, payload: payload || {} }) });
-    const d = await res.json();
-    document.getElementById('tradingActionMsg').textContent = d.message || ('✅ Updated: ' + action);
-    window.loadTradingData();
-  };
-
-  window.saveRiskCfg = function() {
-    window.tradingAction('update_risk', { balance: document.getElementById('riskBal').value, riskPercent: document.getElementById('riskPct').value });
-  };
-})();
-</script>
-
 </body>
 </html>`;
 }
 
 export function startWebDashboard(sockRef = { current: null }, port = 8080) {
   const server = http.createServer(async (req, res) => {
-  const _reqPath = (req.url || '').split('?')[0];
-  if (req.method === 'GET' && _reqPath === '/api/trading-data') {
-    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-    return res.end(JSON.stringify(await getTradingDashboardData()));
-  }
-  if (req.method === 'GET' && _reqPath === '/api/trading-chart') {
-    const _u = new URL(req.url, 'http://localhost');
-    const candles = await getChartCandles(_u.searchParams.get('symbol') || 'BTCUSDT', _u.searchParams.get('tf') || '5m');
-    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-    return res.end(JSON.stringify({ candles }));
-  }
-  if (req.method === 'POST' && _reqPath === '/api/trading-action') {
-    let _b = '';
-    for await (const ch of req) _b += ch;
-    const _parsed = _b ? JSON.parse(_b) : {};
-    const _out = await executeTradingAction(_parsed.action, _parsed.payload || {});
-    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-    return res.end(JSON.stringify(_out));
-  }
+    const __u = new URL(req.url || "/", "http://localhost");
+    if (__u.pathname === "/trading" && req.method === "GET") {
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      res.end(renderTradingDashboardHtml());
+      return;
+    }
+    if (__u.pathname === "/api/trading-data" && req.method === "GET") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(getDashboardData()));
+      return;
+    }
+    if (__u.pathname === "/api/trading-chart" && req.method === "GET") {
+      const data = await getChartCandles(__u.searchParams.get("symbol") || "BTCUSDT", __u.searchParams.get("tf") || "5");
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(data));
+      return;
+    }
+    if (__u.pathname === "/api/trading-action" && req.method === "POST") {
+      let body = ""; req.on("data", (c) => body += c);
+      req.on("end", async () => {
+        try {
+          const out = await handleDashboardAction(JSON.parse(body || "{}"));
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify(out));
+        } catch (e) {
+          res.writeHead(400, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ ok: false, error: e.message }));
+        }
+      });
+      return;
+    }
 
     try {
       const url = new URL(req.url || '/', `http://localhost:${port}`);
